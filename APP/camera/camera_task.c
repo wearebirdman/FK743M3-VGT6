@@ -13,10 +13,12 @@
 /* ========== 任务参数 ========== */
 #define CAMERA_TASK_STACK       (256U * 4U)     /* 1 KB，任务做采集调度/裁切推屏/统计打印 */
 #define CAMERA_RETRY_MAX        3U              /* 探测芯片重试次数 */
-#define CAMERA_PRINT_PERIOD     60U             /* 每 60 帧打印一次统计（约 1s） */
+#define CAMERA_FPS              20U             /* 传感器输出帧率（由 OV5640 VTS 决定） */
+#define CAMERA_PRINT_PERIOD     CAMERA_FPS      /* 每 CAMERA_FPS 帧打印一次统计（约 1s） */
 
-/* 显示抽帧系数：1=每帧都显示（20fps 采集 → 20fps 显示），2=每两帧显示（30fps 采集 → 15fps 显示） */
+/* 显示抽帧系数：1=每帧都显示（20fps 采集 → 20fps 显示），2=每两帧显示（20fps 采集 → 10fps 显示） */
 #define CAMERA_DISPLAY_DIV      1U
+#define CAMERA_DISP_FPS         (CAMERA_FPS / CAMERA_DISPLAY_DIV)   /* 推屏帧率 */
 
 static osThreadId_t s_CameraTaskHandle;         /* 任务句柄（ISR 通知目标） */
 
@@ -152,9 +154,10 @@ void Camera_Proc(void *argument)
             osDelay(1000);
         }
     }
-    Uart_Printf("[Cam] 320x240 RGB565 capture 60fps, display 30fps\r\n");
+    Uart_Printf("[Cam] 320x240 RGB565 capture %ufps, display %ufps\r\n",
+                (unsigned int)CAMERA_FPS, (unsigned int)CAMERA_DISP_FPS);
 
-    /* ---- 帧循环：每帧视觉识别（60fps），偶数帧裁切推屏（30fps） ---- */
+    /* ---- 帧循环：每帧视觉识别，按抽帧系数裁切推屏 ---- */
     for (;;)
     {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);

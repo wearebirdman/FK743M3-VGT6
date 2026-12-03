@@ -4,6 +4,7 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include "gimbal_task.h"
 #include "lcd_st7789.h"
 #include "usart.h"
 #include "vision_core.h"
@@ -37,6 +38,24 @@ static void Vis_Report(const VisResult_t *result, uint32_t frames)
                 (unsigned int)(blob->cx * VIS_DECIM),
                 (unsigned int)(blob->cy * VIS_DECIM),
                 (unsigned int)(blob->area * VIS_DECIM * VIS_DECIM));
+}
+
+/* ========== 云台目标输出 ========== */
+
+/* 取面积最大目标的质心相对画面中心的偏差（源分辨率像素，右/下为正），交给云台任务闭环 */
+static void Vis_PushTarget(const VisResult_t *result)
+{
+    int16_t dx = 0;
+    int16_t dy = 0;
+    bool valid = (result->count > 0U);
+
+    if (valid)
+    {
+        dx = (int16_t)((int32_t)result->blob[0].cx * (int32_t)VIS_DECIM - (int32_t)(VIS_SRC_WIDTH / 2U));
+        dy = (int16_t)((int32_t)result->blob[0].cy * (int32_t)VIS_DECIM - (int32_t)(VIS_SRC_HEIGHT / 2U));
+    }
+
+    Gimbal_PushTarget(valid, dx, dy);
 }
 
 /* 源坐标（320 域）转显示缓冲坐标（280 域）后填充，纯内存不碰 SPI */
@@ -131,6 +150,8 @@ void Vision_Proc(void *argument)
         taskENTER_CRITICAL();
         s_Result = result;
         taskEXIT_CRITICAL();
+
+        Vis_PushTarget(&result);
 
         frames++;
         if ((frames % VISION_PRINT_PERIOD) == 0U)

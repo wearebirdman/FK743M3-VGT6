@@ -46,6 +46,8 @@ targets:
         - APP/camera
         - BSP/lcd
         - APP/vision
+        - BSP/servo
+        - APP/gimbal
       libList: []
     excludeList: []
     settings:

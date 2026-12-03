@@ -26,12 +26,14 @@
 #include "quadspi.h"
 #include "rtc.h"
 #include "spi.h"
+#include "tim.h"
 #include "usart.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "camera_task.h"
+#include "gimbal_task.h"
 #include "vision_task.h"
 /* USER CODE END Includes */
 
@@ -116,9 +118,11 @@ int main(void)
   MX_DCMI_Init();
   MX_I2C1_Init();
   MX_SPI4_Init();
+  MX_TIM12_Init();
   /* USER CODE BEGIN 2 */
   Camera_Init();
   Vision_Init();
+  Gimbal_Init();
   /* USER CODE END 2 */
 
   /* Init scheduler */
