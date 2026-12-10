@@ -7,7 +7,9 @@
 #define W25QXX_QSPI hqspi
 
 /* 芯片型号选择（取消注释其中一个）
- * W25Q16/W25Q32/W25Q64/W25Q128 均使用 24 位地址，可直接复用本驱动 */
+ * W25Q16/W25Q32/W25Q64/W25Q128 均使用 24 位地址，可直接复用本驱动
+ * 注意：切换容量后需同步修改 quadspi.c 中的 FlashSize
+ *       以及 main.c 中 MPU Region1（0x90000000）的映射区域大小 */
 /* #define W25Q16 */
 /* #define W25Q32 */
 #define W25Q64
@@ -75,17 +77,17 @@
 
 /* 地址对齐辅助宏 */
 #define W25QXX_SECTOR_ALIGN(addr) ((addr) & ~(W25QXX_SECTOR_SIZE - 1)) /* 扇区对齐 */
+#define W25QXX_BLOCK_ALIGN(addr)  ((addr) & ~(W25QXX_BLOCK_SIZE - 1))  /* 块对齐 */
 
 /* W25QXX 指令集定义 */
 #define W25QXX_JEDEC_ID           0x9F /* 读取 JEDEC ID */
-#define W25QXX_READ               0x03 /* 读数据 */
-#define W25QXX_FAST_READ          0x0B /* 快读数据 */
 #define W25QXX_QUAD_READ          0x6B /* 四线快读（1线地址 + 8dummy + 4线数据） */
 #define W25QXX_WRITE_EN           0x06 /* 写使能 */
 #define W25QXX_WRITE_DIS          0x04 /* 写禁止 */
 #define W25QXX_WRITE_STATUS       0x01 /* 写状态寄存器 */
 #define W25QXX_PAGE_PROGRAM       0x02 /* 页编程 */
 #define W25QXX_SECTOR_ERASE       0x20 /* 扇区擦除（4KB） */
+#define W25QXX_BLOCK_ERASE        0xD8 /* 块擦除（64KB） */
 #define W25QXX_READ_STATUS1       0x05 /* 读状态寄存器 1 */
 #define W25QXX_READ_STATUS2       0x35 /* 读状态寄存器 2 */
 #define W25QXX_RESET_ENABLE       0x66 /* 使能复位 */
@@ -101,9 +103,11 @@
 #define W25QXX_SR1_BP2  0x10 /* 块保护位 2 */
 
 /* W25QXX 状态寄存器 2 位定义 */
-#define W25QXX_SR2_QE 0x02 /* 四线使能位，四线读必须为 1 */
+#define W25QXX_SR2_QE   0x02 /* 四线使能位，四线读必须为 1 */
+#define W25QXX_SR2_WPS  0x04 /* 写保护选择（1 = 逐块锁定位控制） */
+#define W25QXX_SR2_CMP  0x40 /* 保护区间取反，置位时至少有一部分被保护 */
 
-/* 示例代码开关 */
+/* 示例代码开关（正式启用文件系统/持久化存储前请置 0，示例会擦除扇区 0） */
 #define W25QXX_ENABLE_EXAMPLE 0 /* 1=启用示例代码，0=停用 */
 
 /* 错误码定义 */
@@ -138,6 +142,7 @@ void W25Qxx_GetInfo(W25QxxInfo_t *info);                             /* 获取�
 W25QxxErr_t W25Qxx_Read(uint32_t addr, uint8_t *buf, uint32_t len);  /* 读取数据（整块接收） */
 W25QxxErr_t W25Qxx_Write(uint32_t addr, const uint8_t *buf, uint32_t len); /* 写入数据（自动跨页拆分，需目标区已擦除） */
 W25QxxErr_t W25Qxx_SectorErase(uint32_t addr);                       /* 扇区擦除（4KB） */
+W25QxxErr_t W25Qxx_BlockErase(uint32_t addr);                        /* 块擦除（64KB） */
 
 /* ---- B 类：电源管理（系统低功耗策略用，文件系统不调用）---- */
 W25QxxErr_t W25Qxx_PowerDown(void);                                  /* 进入掉电模式 */
@@ -146,7 +151,7 @@ W25QxxErr_t W25Qxx_WakeUp(void);                                     /* 退出�
 /* ---- C 类：内存映射（QSPI 特有，SPI 驱动无对应实现）---- */
 W25QxxErr_t W25Qxx_MemoryMappedEnter(void);                          /* 进入内存映射，之后可直接读 W25QXX_MEM_BASE */
 W25QxxErr_t W25Qxx_MemoryMappedExit(void);                           /* 退出内存映射，写擦前必须调用 */
-void W25Qxx_MemRead(uint32_t addr, void *buf, uint32_t len);         /* 按芯片内偏移从映射区拷贝数据 */
+W25QxxErr_t W25Qxx_MemRead(uint32_t addr, void *buf, uint32_t len);  /* 按芯片内偏移从映射区拷贝数据 */
 
 #if W25QXX_ENABLE_EXAMPLE
 void W25Qxx_Example(void);                                           /* 使用示例 */

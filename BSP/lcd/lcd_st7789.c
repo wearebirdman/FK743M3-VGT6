@@ -1,5 +1,4 @@
 #include "lcd_st7789.h"
-
 #include "spi.h"
 
 #include <string.h>
@@ -405,82 +404,8 @@ void LCD_FillRectBuffer(uint16_t x, uint16_t y, uint16_t width, uint16_t height,
     }
 }
 
-/* ========== 8x8 点阵字模（仅含帧率显示所需字符） ========== */
-static const char s_LcdFontChars[] = "0123456789: CD";
-
-static const uint8_t s_LcdFontData[][8] = {
-    {0x3C, 0x66, 0x6E, 0x76, 0x66, 0x66, 0x3C, 0x00},  /* 0 */
-    {0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x7E, 0x00},  /* 1 */
-    {0x3C, 0x66, 0x06, 0x0C, 0x30, 0x60, 0x7E, 0x00},  /* 2 */
-    {0x3C, 0x66, 0x06, 0x1C, 0x06, 0x66, 0x3C, 0x00},  /* 3 */
-    {0x0C, 0x1C, 0x3C, 0x6C, 0x7E, 0x0C, 0x0C, 0x00},  /* 4 */
-    {0x7E, 0x60, 0x7C, 0x06, 0x06, 0x66, 0x3C, 0x00},  /* 5 */
-    {0x3C, 0x60, 0x60, 0x7C, 0x66, 0x66, 0x3C, 0x00},  /* 6 */
-    {0x7E, 0x06, 0x0C, 0x18, 0x30, 0x30, 0x30, 0x00},  /* 7 */
-    {0x3C, 0x66, 0x66, 0x3C, 0x66, 0x66, 0x3C, 0x00},  /* 8 */
-    {0x3C, 0x66, 0x66, 0x3E, 0x06, 0x06, 0x3C, 0x00},  /* 9 */
-    {0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00, 0x00},  /* : */
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},  /* 空格 */
-    {0x3C, 0x66, 0x60, 0x60, 0x60, 0x66, 0x3C, 0x00},  /* C */
-    {0x78, 0x6C, 0x66, 0x66, 0x66, 0x6C, 0x78, 0x00},  /* D */
-};
-
-/* 在显示缓冲上绘制单个 8x8 字符（内部） */
-static void Lcd_DrawGlyph(uint16_t x, uint16_t y, char ch, uint16_t fg, uint16_t bg)
-{
-    const uint8_t *glyph = NULL;
-    uint32_t idx;
-    uint32_t row;
-    uint32_t col;
-
-    for (idx = 0U; s_LcdFontChars[idx] != '\0'; idx++)
-    {
-        if (s_LcdFontChars[idx] == ch)
-        {
-            glyph = s_LcdFontData[idx];
-            break;
-        }
-    }
-    if (glyph == NULL)
-    {
-        return;
-    }
-
-    for (row = 0U; row < 8U; row++)
-    {
-        for (col = 0U; col < 8U; col++)
-        {
-            uint16_t px = (uint16_t)(x + col);
-            uint16_t py = (uint16_t)(y + row);
-
-            if ((px < LCD_SHOW_WIDTH) && (py < LCD_SHOW_HEIGHT))
-            {
-                s_ShowBuf[(uint32_t)py * LCD_SHOW_WIDTH + px] =
-                    (((glyph[row] >> (7U - col)) & 0x01U) != 0U) ? fg : bg;
-            }
-        }
-    }
-}
-
-/* 在显示缓冲上绘制字符串（纯内存，不碰 SPI） */
-void LCD_DrawStringBuffer(uint16_t x, uint16_t y, const char *str, uint16_t fg, uint16_t bg)
-{
-    uint16_t cx = x;
-
-    if (str == NULL)
-    {
-        return;
-    }
-
-    while (*str != '\0')
-    {
-        Lcd_DrawGlyph(cx, y, *str, fg, bg);
-        cx = (uint16_t)(cx + 8U);
-        str++;
-    }
-}
-
-/* 启动整帧发送：切 16 位 → 设窗口 → 拉低片选 → 清理 cache → 首段 DMA */
+/* 启动整帧发送：切 16 位 → 设窗口 → 拉低片选 → 清理 cache → 首段 DMA
+ * 仅支持横屏方向：缓冲固定为 280x240 横排行序，竖屏需先转置缓冲 */
 void LCD_FlushBuffer(void)
 {
     if (s_FlushBusy)

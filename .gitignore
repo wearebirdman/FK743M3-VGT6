@@ -10,3 +10,6 @@ build/
 # 临时文件
 *.bak
 *.tmp
+
+# 个人调试配置（调试器/插件因人而异，不入库）
+.vscode/launch.json

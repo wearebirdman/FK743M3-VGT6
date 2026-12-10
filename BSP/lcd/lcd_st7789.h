@@ -44,12 +44,11 @@ void LCD_Init(void);                                                        /* �
 void LCD_SetDirection(LcdDirection_t dir);                                  /* 设置显示方向（MADCTL + 坐标偏移） */
 void LCD_Clear(uint16_t color);                                             /* 整屏填充单色 */
 
-/* 显示缓冲 + SPI DMA 路径（摄像头帧专用，非阻塞） */
-void LCD_CropToBuffer(const uint16_t *src, uint16_t src_width);              /* 居中裁切源帧到显示缓冲 */
+/* 显示缓冲 + SPI DMA 路径（整帧非阻塞推屏） */
+void LCD_CropToBuffer(const uint16_t *src, uint16_t src_width);              /* 摄像头专用：居中裁切 320 宽源帧到显示缓冲 */
 void LCD_FillRectBuffer(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint16_t color);  /* 在显示缓冲内填充 */
-void LCD_FlushBuffer(void);                                                  /* Clean cache 后启动 SPI DMA 分段发送 */
+void LCD_FlushBuffer(void);                                                  /* Clean cache 后启动 SPI DMA 分段发送；仅支持横屏，竖屏需先转置缓冲 */
 bool LCD_IsFlushBusy(void);                                                  /* 上一帧是否仍在发送 */
-void LCD_DrawStringBuffer(uint16_t x, uint16_t y, const char *str, uint16_t fg, uint16_t bg);  /* 显示缓冲内绘制 8x8 字符串 */
 void LCD_BacklightOn(void);                                                 /* 开背光 */
 void LCD_BacklightOff(void);                                                /* 关背光 */
 

@@ -10,6 +10,6 @@
 void Vision_Init(void);                             /* 创建识别任务（需在 osKernelStart 之前调用） */
 void Vision_Proc(void *argument);                   /* 识别任务主体 */
 void Vision_PushFrame(const uint16_t *frame);       /* 采集任务每帧调用：生成掩码并唤醒识别任务 */
-void Vision_DrawOverlay(void);                      /* 采集任务推屏后调用：叠加最近一次识别结果 */
+void Vision_DrawOverlay(void);                      /* 采集任务裁切后、推屏前调用：叠加最近一次识别结果 */
 
 #endif /* __VISION_TASK_H */
