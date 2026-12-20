@@ -47,6 +47,7 @@ targets:
         - APP/camera
         - BSP/lcd
         - APP/vision
+        - APP/net
         - LWIP/App
         - LWIP/Target
         - Middlewares/Third_Party/LwIP/src/include

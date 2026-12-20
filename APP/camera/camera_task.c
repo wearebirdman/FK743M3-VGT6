@@ -6,6 +6,7 @@
 
 #include "cam_dcmi.h"
 #include "lcd_st7789.h"
+#include "net_task.h"
 #include "ov5640.h"
 #include "usart.h"
 #include "vision_task.h"
@@ -121,6 +122,9 @@ void Camera_Proc(void *argument)
 
         /* 每帧都做视觉：先固化本帧快照并唤醒识别任务（其优先级更高，会立刻抢占算完本帧） */
         Vision_PushFrame(frame);
+
+        /* 以太网发送：只记录最新帧指针，分片发送由 Net_Tx 任务完成 */
+        Net_PushFrame((const uint8_t *)frame, frame_no);
 
         /* 按抽帧系数决定本帧是否推屏；上一帧还没发完就直接丢弃，不阻塞采集 */
         if (((frame_no % CAMERA_DISPLAY_DIV) == 0U) && (!LCD_IsFlushBusy()))
