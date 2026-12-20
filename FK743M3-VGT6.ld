@@ -197,6 +197,18 @@ SECTIONS
     . = ALIGN(32);
   } >RAM
 
+  .lwip_sec (NOLOAD) :
+{
+  . = ABSOLUTE(0x30000000);
+  *(.RxDescripSection)
+
+  . = ABSOLUTE(0x30000080);
+  *(.TxDescripSection)
+
+  . = ABSOLUTE(0x30000100);
+  *(.Rx_PoolSection)
+} >RAM_D2
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack :
   {

@@ -9,6 +9,7 @@ srcDirs:
   - Middlewares
   - BSP
   - APP
+  - LWIP
 virtualFolder:
   name: <virtual_root>
   files: []
@@ -46,6 +47,23 @@ targets:
         - APP/camera
         - BSP/lcd
         - APP/vision
+        - LWIP/App
+        - LWIP/Target
+        - Middlewares/Third_Party/LwIP/src/include
+        - Middlewares/Third_Party/LwIP/system
+        - Middlewares/Third_Party/LwIP/src/include/netif/ppp
+        - Middlewares/Third_Party/LwIP/src/include/lwip
+        - Middlewares/Third_Party/LwIP/src/include/lwip/apps
+        - Middlewares/Third_Party/LwIP/src/include/lwip/priv
+        - Middlewares/Third_Party/LwIP/src/include/lwip/prot
+        - Middlewares/Third_Party/LwIP/src/include/netif
+        - Middlewares/Third_Party/LwIP/src/include/compat/posix
+        - Middlewares/Third_Party/LwIP/src/include/compat/stdc
+        - Middlewares/Third_Party/LwIP/src/include/compat/posix/arpa
+        - Middlewares/Third_Party/LwIP/src/include/compat/posix/net
+        - Middlewares/Third_Party/LwIP/src/include/compat/posix/sys
+        - Middlewares/Third_Party/LwIP/system/arch
+        - Drivers/BSP/Components/lan8742
       libList: []
     excludeList: []
     settings:
