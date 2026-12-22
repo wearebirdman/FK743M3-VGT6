@@ -13,3 +13,7 @@ build/
 
 # 个人调试配置（调试器/插件因人而异，不入库）
 .vscode/launch.json
+
+# Python 缓存与模型权重（PC 端识别脚本用，权重体积大且可重新下载）
+__pycache__/
+tools/hand_landmarker.task
