@@ -39,16 +39,36 @@ typedef enum {
     LCD_DIR_V_FLIP,     /* 竖屏 180 度 */
 } LcdDirection_t;
 
+/* ========== 显示所有权 ==========
+ * SPI4 + DMA1_Stream1 + 显示缓冲同一时刻只能有一个使用者：
+ * UI（LVGL 整帧渲染）与摄像头（整帧直推）互斥，切换前必须先等 DMA 空闲 */
+typedef enum {
+    LCD_OWNER_NONE = 0,
+    LCD_OWNER_UI,       /* LVGL 界面渲染 */
+    LCD_OWNER_CAMERA,   /* 摄像头整帧直推 */
+} LcdOwner_t;
+
+/* 整帧发送完成回调（在 SPI DMA 完成中断里调用，用于通知 LVGL flush_ready） */
+typedef void (*LcdFlushDoneFn)(void);
+
 /* 函数接口 */
 void LCD_Init(void);                                                        /* 上电初始化：出休眠、开显示、横屏、清屏、开背光 */
 void LCD_SetDirection(LcdDirection_t dir);                                  /* 设置显示方向（MADCTL + 坐标偏移） */
 void LCD_Clear(uint16_t color);                                             /* 整屏填充单色 */
 
+/* 显示所有权与整帧缓冲 */
+bool        LCD_Acquire(LcdOwner_t owner);                                  /* 申请所有权：已被他人占用返回 false（会先等 DMA 空闲） */
+void        LCD_Release(LcdOwner_t owner);                                  /* 释放所有权（非持有者调用无效，会先等 DMA 空闲） */
+LcdOwner_t  LCD_GetOwner(void);
+uint16_t *  LCD_GetShowBuffer(void);                                        /* 整帧缓冲首地址（280x240 RGB565），LVGL 作绘制缓冲用 */
+void        LCD_SetFlushDoneCallback(LcdFlushDoneFn cb);                    /* 注册整帧发送完成回调 */
+
 /* 显示缓冲 + SPI DMA 路径（整帧非阻塞推屏） */
 void LCD_CropToBuffer(const uint16_t *src, uint16_t src_width);              /* 摄像头专用：居中裁切 320 宽源帧到显示缓冲 */
 void LCD_FillRectBuffer(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint16_t color);  /* 在显示缓冲内填充 */
-void LCD_FlushBuffer(void);                                                  /* Clean cache 后启动 SPI DMA 分段发送；仅支持横屏，竖屏需先转置缓冲 */
+bool LCD_FlushBuffer(LcdOwner_t owner);                                      /* Clean cache 后启动 SPI DMA 分段发送整帧；非持有者或 DMA 忙返回 false */
 bool LCD_IsFlushBusy(void);                                                  /* 上一帧是否仍在发送 */
+void LCD_WaitFlushIdle(void);                                                /* 阻塞等待当前整帧 DMA 发送完成 */
 void LCD_BacklightOn(void);                                                 /* 开背光 */
 void LCD_BacklightOff(void);                                                /* 关背光 */
 

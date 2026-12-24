@@ -36,11 +36,22 @@ CamErr_t Cam_CaptureStart(CamFrameFn cb)
     return CAM_OK;
 }
 
+/* 停止采集：先摘掉回调再停，避免中止 DMA 过程中再触发帧通知 */
+CamErr_t Cam_CaptureStop(void)
+{
+    s_FrameCb = NULL;
+
+    if (HAL_DCMI_Stop(&hdcmi) != HAL_OK)
+    {
+        return CAM_ERR_STATE;
+    }
+    return CAM_OK;
+}
+
 uint32_t Cam_GetFrameCount(void)
 {
     return s_FrameCount;
 }
-
 CamErr_t Cam_GetLastError(void)
 {
     return s_LastError;

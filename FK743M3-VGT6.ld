@@ -209,6 +209,16 @@ SECTIONS
   *(.Rx_PoolSection)
 } >RAM_D2
 
+  /* LVGL TLSF 堆：lv_conf.h 的 LV_MEM_ADR 固定指向 0x30010000，
+   * 此段只做占位预留（64 KB，与 LV_MEM_SIZE 一致），防止后续新增段与堆重叠 */
+  .lvgl_heap (NOLOAD) :
+  {
+    . = ABSOLUTE(0x30010000);
+    _lvgl_heap_start = .;
+    . = . + 0x10000;
+    _lvgl_heap_end = .;
+  } >RAM_D2
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack :
   {

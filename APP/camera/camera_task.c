@@ -21,6 +21,12 @@
 
 static osThreadId_t s_CameraTaskHandle;         /* 任务句柄（ISR 通知目标） */
 
+/* ========== 运行状态（UI 任务读、采集任务写） ========== */
+static volatile CamState_t s_State     = CAM_STATE_IDLE;
+static volatile CamFail_t  s_Error     = CAM_FAIL_NONE;
+static volatile uint8_t    s_ReqStart  = 0U;    /* 启动请求 */
+static volatile uint8_t    s_ReqStop   = 0U;    /* 停止请求 */
+
 /* ========== 帧中断回调 ========== */
 
 /* DCMI 帧完成中断里调用：仅唤醒采集任务，不做任何数据处理 */
@@ -49,14 +55,68 @@ void Camera_Init(void)
     s_CameraTaskHandle = osThreadNew(Camera_Proc, NULL, &attr);
 }
 
-/* ========== 任务主体 ========== */
+/* ========== 启停请求（UI 任务调用） ========== */
 
-void Camera_Proc(void *argument)
+static void Cam_WakeTask(void)
 {
-    (void)argument;
+    if (s_CameraTaskHandle != NULL)
+    {
+        (void)xTaskNotifyGive((TaskHandle_t)s_CameraTaskHandle);
+    }
+}
 
-    /* ---- 上电时序并探测芯片（失败重试） ---- */
+void Camera_Start(void)
+{
+    taskENTER_CRITICAL();
+    s_ReqStart = 1U;
+    s_ReqStop  = 0U;
+    taskEXIT_CRITICAL();
+
+    Cam_WakeTask();
+}
+
+void Camera_Stop(void)
+{
+    taskENTER_CRITICAL();
+    s_ReqStop  = 1U;
+    s_ReqStart = 0U;
+    taskEXIT_CRITICAL();
+
+    Cam_WakeTask();
+}
+
+CamState_t Camera_GetState(void)
+{
+    return s_State;
+}
+
+CamFail_t Camera_GetError(void)
+{
+    return s_Error;
+}
+
+/* ========== 启动 / 停止 / 单帧处理 ========== */
+
+/* 启动失败：掉电、释放显示、记录原因（不阻塞任务，交给 UI 显示） */
+static void Cam_Fail(CamFail_t reason)
+{
+    LCD_Release(LCD_OWNER_CAMERA);
+    OV5640_HwPowerDown();
+
+    s_Error = reason;
+    s_State = CAM_STATE_ERROR;
+    Uart_Printf("[Cam] start fail (reason=%d)\r\n", (int)reason);
+}
+
+/* 上电 → 探测 → 初始化 → AF → 接管显示 → 启动 DCMI 双缓冲 */
+static void Cam_DoStart(void)
+{
     Ov5640Err_t err = OV5640_ERR_I2C;
+
+    s_State = CAM_STATE_STARTING;
+    s_Error = CAM_FAIL_NONE;
+
+    /* 上电时序并探测芯片（失败重试） */
     for (uint32_t retry = 0; retry < CAMERA_RETRY_MAX && err != OV5640_OK; retry++)
     {
         OV5640_HwPowerOn();
@@ -65,14 +125,11 @@ void Camera_Proc(void *argument)
     }
     if (err != OV5640_OK)
     {
-        Uart_Printf("[Cam] OV5640 not detected (err=%d)\r\n", (int)err);
-        for (;;)
-        {
-            osDelay(1000);
-        }
+        Cam_Fail(CAM_FAIL_SENSOR);
+        return;
     }
 
-    /* ---- 下发初始化表（RGB565）并设置 320x240 输出 ---- */
+    /* 下发初始化表（RGB565）并设置 320x240 输出 */
     err = OV5640_Init(OV5640_PIXFMT_RGB565);
     if (err == OV5640_OK)
     {
@@ -80,17 +137,11 @@ void Camera_Proc(void *argument)
     }
     if (err != OV5640_OK)
     {
-        Uart_Printf("[Cam] OV5640 init fail (err=%d)\r\n", (int)err);
-        for (;;)
-        {
-            osDelay(1000);
-        }
+        Cam_Fail(CAM_FAIL_SENSOR);
+        return;
     }
 
-    /* ---- 初始化 LCD（ST7789 横屏 280x240，与帧缓冲同序） ---- */
-    LCD_Init();
-
-    /* ---- 下载 AF 固件并启动持续自动对焦（失败不影响出图，仅无法对焦） ---- */
+    /* 下载 AF 固件并启动持续自动对焦（失败不影响出图，仅无法对焦） */
     if (OV5640_AF_DownloadFirmware() == OV5640_OK)
     {
         OV5640_AF_TriggerContinuous();
@@ -101,42 +152,104 @@ void Camera_Proc(void *argument)
         Uart_Printf("[Cam] AF firmware download fail\r\n");
     }
 
-    /* ---- 启动 DCMI 双缓冲采集（整幅 320x240，硬件 DBM 交替写两块） ---- */
+    /* 接管显示所有权：UI 任务在请求启动前必须已释放，否则这里失败 */
+    if (!LCD_Acquire(LCD_OWNER_CAMERA))
+    {
+        Cam_Fail(CAM_FAIL_DISPLAY);
+        return;
+    }
+
+    /* 启动 DCMI 双缓冲采集（整幅 320x240，硬件 DBM 交替写两块） */
     if (Cam_CaptureStart(Cam_FrameNotify) != CAM_OK)
     {
-        Uart_Printf("[Cam] DCMI start fail\r\n");
-        for (;;)
-        {
-            osDelay(1000);
-        }
+        Cam_Fail(CAM_FAIL_CAPTURE);
+        return;
     }
-    Uart_Printf("[Cam] 320x240 RGB565 capture 20fps, display 20fps\r\n");
 
-    /* ---- 帧循环：每帧视觉识别并裁切推屏（20fps，与采集同帧率） ---- */
+    s_State = CAM_STATE_RUNNING;
+    Uart_Printf("[Cam] 320x240 RGB565 capture 20fps, display 20fps\r\n");
+}
+
+/* 停止：等在途整帧发完 → 停采集 → 传感器掉电 → 释放显示 */
+static void Cam_DoStop(void)
+{
+    LCD_WaitFlushIdle();
+    (void)Cam_CaptureStop();
+    OV5640_HwPowerDown();
+    LCD_Release(LCD_OWNER_CAMERA);
+
+    s_State = CAM_STATE_IDLE;
+    Uart_Printf("[Cam] capture stopped\r\n");
+}
+
+/* 单帧处理：视觉 → 网络 → 裁切叠加推屏（20fps，与采集同帧率） */
+static void Cam_ProcessFrame(void)
+{
+    const uint16_t *frame = (const uint16_t *)Cam_GetFrame();
+    uint32_t frame_no = Cam_GetFrameCount();
+
+    /* 每帧都做视觉：先固化本帧快照并唤醒识别任务（其优先级更高，会立刻抢占算完本帧） */
+    Vision_PushFrame(frame);
+
+    /* 以太网发送：只记录最新帧指针，分片发送由 Net_Tx 任务完成 */
+    Net_PushFrame((const uint8_t *)frame, frame_no);
+
+    /* 按抽帧系数决定本帧是否推屏；上一帧还没发完就直接丢弃，不阻塞采集 */
+    if (((frame_no % CAMERA_DISPLAY_DIV) == 0U) && (!LCD_IsFlushBusy()))
+    {
+        LCD_CropToBuffer(frame, CAM_OUT_WIDTH);
+        Vision_DrawOverlay();
+        (void)LCD_FlushBuffer(LCD_OWNER_CAMERA);
+    }
+
+    if ((frame_no % CAMERA_PRINT_PERIOD) == 0U)
+    {
+        Uart_Printf("[Cam] frame=%u err=%d\r\n", frame_no, (int)Cam_GetLastError());
+    }
+}
+
+/* ========== 任务主体 ========== */
+
+void Camera_Proc(void *argument)
+{
+    (void)argument;
+
     for (;;)
     {
+        /* 帧中断与启停请求都走任务通知：计数型，帧事件不丢，启停请求靠标志位 */
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
-        const uint16_t *frame = (const uint16_t *)Cam_GetFrame();
-        uint32_t frame_no = Cam_GetFrameCount();
+        uint8_t start;
+        uint8_t stop;
 
-        /* 每帧都做视觉：先固化本帧快照并唤醒识别任务（其优先级更高，会立刻抢占算完本帧） */
-        Vision_PushFrame(frame);
+        taskENTER_CRITICAL();
+        start = s_ReqStart;
+        stop  = s_ReqStop;
+        s_ReqStart = 0U;
+        s_ReqStop  = 0U;
+        taskEXIT_CRITICAL();
 
-        /* 以太网发送：只记录最新帧指针，分片发送由 Net_Tx 任务完成 */
-        Net_PushFrame((const uint8_t *)frame, frame_no);
-
-        /* 按抽帧系数决定本帧是否推屏；上一帧还没发完就直接丢弃，不阻塞采集 */
-        if (((frame_no % CAMERA_DISPLAY_DIV) == 0U) && (!LCD_IsFlushBusy()))
+        if (start != 0U)
         {
-            LCD_CropToBuffer(frame, CAM_OUT_WIDTH);
-            Vision_DrawOverlay();
-            LCD_FlushBuffer();
+            if ((s_State != CAM_STATE_RUNNING) && (s_State != CAM_STATE_STARTING))
+            {
+                Cam_DoStart();
+            }
+            continue;   /* 启动过程耗时较长，本次唤醒不再处理帧 */
         }
 
-        if ((frame_no % CAMERA_PRINT_PERIOD) == 0U)
+        if (stop != 0U)
         {
-            Uart_Printf("[Cam] frame=%u err=%d\r\n", frame_no, (int)Cam_GetLastError());
+            if (s_State != CAM_STATE_IDLE)
+            {
+                Cam_DoStop();
+            }
+            continue;
+        }
+
+        if (s_State == CAM_STATE_RUNNING)
+        {
+            Cam_ProcessFrame();
         }
     }
 }

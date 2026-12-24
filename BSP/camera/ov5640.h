@@ -63,6 +63,7 @@ extern const uint32_t OV5640_AF_Firmware_Size;
 
 /* 函数接口 */
 Ov5640Err_t OV5640_HwPowerOn(void);                                     /* PWDN 上电时序（RC 复位 + 稳定等待） */
+void        OV5640_HwPowerDown(void);                                   /* PWDN 拉高掉电（再次使用需重新上电并初始化） */
 Ov5640Err_t OV5640_SoftReset(void);                                     /* 软复位（0x3103=0x11 + 0x3008=0x82） */
 Ov5640Err_t OV5640_CheckId(void);                                       /* 读芯片 ID 校验在位（0x5640） */
 Ov5640Err_t OV5640_Init(Ov5640Pixfmt_t fmt);                            /* 下发初始化表并设置像素格式 */

@@ -30,6 +30,7 @@ typedef void (*CamFrameFn)(void);
 
 /* 函数接口 */
 CamErr_t        Cam_CaptureStart(CamFrameFn cb);   /* 启动双缓冲 DBM 连续采集（回调在中断上下文） */
+CamErr_t        Cam_CaptureStop(void);             /* 停止采集并中止 DMA（帧缓冲内容保留，不再触发回调） */
 uint32_t        Cam_GetFrameCount(void);           /* 已捕获完整帧计数 */
 CamErr_t        Cam_GetLastError(void);            /* 最近一次错误码 */
 const uint8_t * Cam_GetFrame(void);                /* 失效 cache 后返回最近完成块首地址（320x240 RGB565） */

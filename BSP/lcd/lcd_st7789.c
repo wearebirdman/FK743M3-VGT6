@@ -6,6 +6,9 @@
 /* 单段像素数：67200 分两段，且小于 HAL_SPI_Transmit_DMA 的 uint16_t 上限 */
 #define LCD_SEND_CHUNK      33600U
 
+/* 等待整帧 DMA 完成的超时 [ms]：正常一帧约 21.5 ms，超时说明丢了完成中断 */
+#define LCD_FLUSH_TIMEOUT_MS 60U
+
 /* ========== 模块私有状态 ========== */
 static uint16_t s_XOffset = 20;     /* 控制器坐标偏移（横屏时列方向偏移 20） */
 static uint16_t s_YOffset = 0;      /* 控制器坐标偏移（行方向） */
@@ -19,6 +22,9 @@ static uint16_t s_ShowBuf[LCD_SHOW_PIXELS];
 
 static volatile bool s_FlushBusy = false;   /* 发送进行中标志 */
 static uint32_t s_SendOffset = 0U;          /* 已发送像素数 */
+
+static volatile LcdOwner_t s_Owner = LCD_OWNER_NONE;   /* 当前显示所有者（UI / 摄像头互斥） */
+static LcdFlushDoneFn s_FlushDoneCb = NULL;            /* 整帧发送完成回调（SPI DMA 中断上下文） */
 
 /* ========== 寄存器级 SPI 填充（移植自反客，仅用于清屏/整块填充） ==========
  * 摄像头整帧走下方 DMA 路径；此处以纯轮询 TXP 写入 TXDR，供 LCD_Clear 使用。
@@ -335,8 +341,22 @@ void LCD_Clear(uint16_t color)
 
 /* ========== 显示缓冲与 SPI DMA 路径 ========== */
 
-/* 发送一段（内部）：从 s_SendOffset 起最多 LCD_SEND_CHUNK 像素 */
-static void Lcd_SendChunk(void)
+/* 收尾：拉高片选、恢复 8 位、清忙标志，并通知完成回调（LVGL 靠它解除 flush 等待） */
+static void Lcd_FinishFlush(void)
+{
+    HAL_GPIO_WritePin(LCD_CS_PORT, LCD_CS_PIN, GPIO_PIN_SET);
+    hspi4.Init.DataSize = SPI_DATASIZE_8BIT;
+    (void)HAL_SPI_Init(&hspi4);
+    s_FlushBusy = false;
+
+    if (s_FlushDoneCb != NULL)
+    {
+        s_FlushDoneCb();
+    }
+}
+
+/* 发送一段（内部）：从 s_SendOffset 起最多 LCD_SEND_CHUNK 像素；启动失败时内部收尾并返回 false */
+static bool Lcd_SendChunk(void)
 {
     uint32_t remain = LCD_SHOW_PIXELS - s_SendOffset;
     uint16_t len = (remain > LCD_SEND_CHUNK) ? (uint16_t)LCD_SEND_CHUNK : (uint16_t)remain;
@@ -344,13 +364,11 @@ static void Lcd_SendChunk(void)
     if (HAL_SPI_Transmit_DMA(&hspi4, (const uint8_t *)(s_ShowBuf + s_SendOffset), len) != HAL_OK)
     {
         /* 启动失败：释放片选并恢复 8 位，避免 SPI 停在发送态 */
-        HAL_GPIO_WritePin(LCD_CS_PORT, LCD_CS_PIN, GPIO_PIN_SET);
-        hspi4.Init.DataSize = SPI_DATASIZE_8BIT;
-        (void)HAL_SPI_Init(&hspi4);
-        s_FlushBusy = false;
-        return;
+        Lcd_FinishFlush();
+        return false;
     }
     s_SendOffset += len;
+    return true;
 }
 
 /* 居中裁切：源宽 320 保留中间 280 列，逐行拷贝到显示缓冲 */
@@ -404,17 +422,61 @@ void LCD_FillRectBuffer(uint16_t x, uint16_t y, uint16_t width, uint16_t height,
     }
 }
 
-/* 启动整帧发送：切 16 位 → 设窗口 → 拉低片选 → 清理 cache → 首段 DMA
- * 仅支持横屏方向：缓冲固定为 280x240 横排行序，竖屏需先转置缓冲 */
-void LCD_FlushBuffer(void)
+/* ========== 显示所有权（UI 与摄像头互斥） ========== */
+
+/* 申请所有权：已被他人占用返回 false；成功前先等在途整帧 DMA 发完 */
+bool LCD_Acquire(LcdOwner_t owner)
 {
-    if (s_FlushBusy)
+    if ((s_Owner != LCD_OWNER_NONE) && (s_Owner != owner))
     {
-        return;     /* 上一帧未发完，主动丢弃本帧 */
+        return false;
     }
 
-    s_FlushBusy = true;
-    s_SendOffset = 0U;
+    LCD_WaitFlushIdle();
+    s_Owner = owner;
+    return true;
+}
+
+/* 释放所有权：非持有者调用无效；释放前先等在途整帧 DMA 发完 */
+void LCD_Release(LcdOwner_t owner)
+{
+    if (s_Owner != owner)
+    {
+        return;
+    }
+
+    LCD_WaitFlushIdle();
+    s_Owner = LCD_OWNER_NONE;
+}
+
+LcdOwner_t LCD_GetOwner(void)
+{
+    return s_Owner;
+}
+
+uint16_t *LCD_GetShowBuffer(void)
+{
+    return s_ShowBuf;
+}
+
+void LCD_SetFlushDoneCallback(LcdFlushDoneFn cb)
+{
+    s_FlushDoneCb = cb;
+}
+
+/* 启动整帧发送：切 16 位 → 设窗口 → 拉低片选 → 清理 cache → 首段 DMA
+ * 仅支持横屏方向：缓冲固定为 280x240 横排行序，竖屏需先转置缓冲。
+ * 只有显示所有者能发起发送；启动失败时内部已收尾并触发完成回调，避免 LVGL 一直等 flush_ready */
+bool LCD_FlushBuffer(LcdOwner_t owner)
+{
+    if (s_Owner != owner)
+    {
+        return false;   /* 非所有者：UI 与摄像头互斥 */
+    }
+    if (s_FlushBusy)
+    {
+        return false;   /* 上一帧未发完，主动丢弃本帧 */
+    }
 
     /* 1) 8 位模式下设置窗口并发 RAMWR（命令/参数必须 8 位，须在切 16 位前完成） */
     Lcd_SetAddress(0U, 0U, (uint16_t)(LCD_SHOW_WIDTH - 1U), (uint16_t)(LCD_SHOW_HEIGHT - 1U));
@@ -423,11 +485,12 @@ void LCD_FlushBuffer(void)
     hspi4.Init.DataSize = SPI_DATASIZE_16BIT;
     if (HAL_SPI_Init(&hspi4) != HAL_OK)
     {
-        hspi4.Init.DataSize = SPI_DATASIZE_8BIT;
-        (void)HAL_SPI_Init(&hspi4);
-        s_FlushBusy = false;
-        return;
+        Lcd_FinishFlush();
+        return false;
     }
+
+    s_FlushBusy = true;
+    s_SendOffset = 0U;
 
     /* 3) 拉低片选进入数据阶段，两段之间保持低 */
     HAL_GPIO_WritePin(LCD_CS_PORT, LCD_CS_PIN, GPIO_PIN_RESET);
@@ -436,12 +499,30 @@ void LCD_FlushBuffer(void)
     /* DMA 从内存取数，发送前必须把 D-Cache 刷回 */
     SCB_CleanDCache_by_Addr((uint32_t *)s_ShowBuf, (int32_t)LCD_SHOW_BYTES);
 
-    Lcd_SendChunk();
+    return Lcd_SendChunk();
 }
 
 bool LCD_IsFlushBusy(void)
 {
     return s_FlushBusy;
+}
+
+/* 阻塞等待在途整帧 DMA 发完（整帧 50 Mbit/s 下最长约 21.5 ms） */
+void LCD_WaitFlushIdle(void)
+{
+    uint32_t tick = HAL_GetTick();
+
+    /* 忙等：调用方都是任务上下文，且期间高优先级任务仍可抢占
+     * 超时说明在途 DMA 丢了完成中断：强制中止并收尾，否则调用方（UI / 摄像头任务）会永久卡死在这里 */
+    while (s_FlushBusy)
+    {
+        if ((HAL_GetTick() - tick) >= LCD_FLUSH_TIMEOUT_MS)
+        {
+            (void)HAL_SPI_Abort(&hspi4);
+            Lcd_FinishFlush();   /* 拉高片选、恢复 8 位、清忙标志、触发完成回调 */
+            break;
+        }
+    }
 }
 
 /* DMA 发送完成（EOT 中断）：还有剩余就续发下一段，否则收尾 */
@@ -454,13 +535,10 @@ void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
 
     if (s_SendOffset < LCD_SHOW_PIXELS)
     {
-        Lcd_SendChunk();
+        (void)Lcd_SendChunk();     /* 续发下一段；启动失败已在内部收尾 */
     }
     else
     {
-        HAL_GPIO_WritePin(LCD_CS_PORT, LCD_CS_PIN, GPIO_PIN_SET);   /* 整帧结束，释放片选 */
-        hspi4.Init.DataSize = SPI_DATASIZE_8BIT;
-        (void)HAL_SPI_Init(&hspi4);
-        s_FlushBusy = false;
+        Lcd_FinishFlush();         /* 整帧结束：释放片选、恢复 8 位、通知完成回调 */
     }
 }

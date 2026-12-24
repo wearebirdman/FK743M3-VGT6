@@ -65,8 +65,15 @@ targets:
         - Middlewares/Third_Party/LwIP/src/include/compat/posix/sys
         - Middlewares/Third_Party/LwIP/system/arch
         - Drivers/BSP/Components/lan8742
+        - APP/ui
+        - Middlewares/Third_Party/lvgl
+        - Middlewares/Third_Party/lvgl/src
       libList: []
-    excludeList: []
+    excludeList:
+      # LVGL 的 Helium/NEON 汇编混合文件：文件顶部无条件 #include 了 C 头文件，
+      # 经汇编器预处理后会把 typedef 等 C 声明喂给 as，必然报错；本工程 LV_USE_DRAW_SW_ASM 为 NONE，用不到
+      - Middlewares/Third_Party/lvgl/src/draw/sw/blend/helium/lv_blend_helium.S
+      - Middlewares/Third_Party/lvgl/src/draw/sw/blend/neon/lv_blend_neon.S
     settings:
       debugger: cortex-debug
     toolchain: GCC

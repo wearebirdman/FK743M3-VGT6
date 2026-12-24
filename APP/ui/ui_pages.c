@@ -1,0 +1,411 @@
+#include "ui_pages.h"
+#include "ui_task.h"
+#include "ui_font.h"
+
+#include "cmsis_os2.h"
+
+#include "camera_task.h"
+#include "lcd_st7789.h"
+#include "lvgl.h"
+#include "usart.h"
+
+/* 页面切换动画时长 [ms] */
+#define UI_PAGE_ANIM_MS      220U
+/* 系统信息页动态行刷新周期 [ms] */
+#define UI_INFO_PERIOD_MS    500U
+/* 主菜单项数 */
+#define UI_MENU_ITEMS        3U
+
+/* 摄像头页状态：显示所有权在 UI 与摄像头任务之间交接 */
+typedef enum {
+    CAMUI_STARTING = 0,   /* 已请求启动，等待摄像头任务接管显示 */
+    CAMUI_RUNNING,        /* 摄像头整帧直推，LVGL 停止刷新 */
+    CAMUI_STOPPING,       /* 已请求停止，等待摄像头任务释放显示 */
+    CAMUI_ERROR,          /* 启动失败，UI 收回显示并显示原因 */
+} CamUiState_t;
+
+static lv_display_t *s_Disp;
+static lv_indev_t   *s_Indev;
+static lv_group_t   *s_Group;
+
+static lv_obj_t *s_Scr[UI_PAGE_COUNT];       /* 各页面屏幕 */
+static lv_obj_t *s_MenuBtn[UI_MENU_ITEMS];   /* 主菜单按钮 */
+static lv_obj_t *s_BackBtn[UI_PAGE_COUNT];   /* 子页面“返回”按钮（主菜单 / 摄像头页为 NULL） */
+static lv_obj_t *s_CamSpinner;               /* 摄像头页：启动转圈 */
+static lv_obj_t *s_CamLabel;                 /* 摄像头页：状态 / 失败原因 */
+static lv_obj_t *s_InfoDyn;                  /* 系统信息页：动态行 */
+
+static UiPage_t     s_Page;                  /* 当前页面 */
+static CamUiState_t s_CamState;              /* 摄像头页状态 */
+static uint32_t     s_InfoTick;              /* 上次刷新系统信息的时间戳 */
+static bool         s_ScreenLoaded;          /* 首次加载屏幕不做切换动画 */
+
+/* 主菜单文字：下标 + UI_PAGE_CAMERA 即目标页面 */
+static const char *const s_MenuText[UI_MENU_ITEMS] = { "摄像头", "系统信息", "关于" };
+
+static void UI_ShowPage(UiPage_t page);
+static void UI_MenuItemCb(lv_event_t *e);
+static void UI_BackBtnCb(lv_event_t *e);
+static void UI_CamEnter(void);
+static void UI_InfoRefresh(void);
+
+/* ========== 页面搭建 ========== */
+
+/* 新建屏幕并套用竖向弹性布局：主轴自上而下，交叉轴居中 */
+static lv_obj_t *UI_NewScreen(void)
+{
+    lv_obj_t *scr = lv_obj_create(NULL);
+
+    lv_obj_set_flex_flow(scr, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(scr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(scr, 10, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(scr, 8, LV_PART_MAIN);
+
+    return scr;
+}
+
+/* 页面标题 */
+static lv_obj_t *UI_AddTitle(lv_obj_t *scr, const char *text)
+{
+    lv_obj_t *label = lv_label_create(scr);
+
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, &ui_font_cn_24, LV_PART_MAIN);
+    lv_obj_set_style_text_color(label, lv_color_hex(0x7FB4FF), LV_PART_MAIN);
+
+    return label;
+}
+
+/* 页面底部操作提示 */
+static lv_obj_t *UI_AddHint(lv_obj_t *scr, const char *text)
+{
+    lv_obj_t *label = lv_label_create(scr);
+
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_color(label, lv_palette_main(LV_PALETTE_GREY), LV_PART_MAIN);
+
+    return label;
+}
+
+/* 居中多行文本 */
+static lv_obj_t *UI_AddText(lv_obj_t *scr, const char *text)
+{
+    lv_obj_t *label = lv_label_create(scr);
+
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+
+    return label;
+}
+
+/* 子页面“返回”按钮：ok 键点击或 back 键都回到主菜单 */
+static void UI_AddBackButton(lv_obj_t *scr, UiPage_t page)
+{
+    lv_obj_t *btn = lv_button_create(scr);
+    lv_obj_t *label = lv_label_create(btn);
+
+    lv_obj_set_size(btn, 120, 38);
+    lv_label_set_text(label, "返回");
+    lv_obj_center(label);
+    lv_obj_add_event_cb(btn, UI_BackBtnCb, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(btn, UI_BackBtnCb, LV_EVENT_KEY, NULL);
+
+    s_BackBtn[page] = btn;
+}
+
+/* 主菜单：标题 + 应用列表 + 操作提示 */
+static void UI_MenuBuild(void)
+{
+    lv_obj_t *scr = UI_NewScreen();
+    lv_obj_t *list;
+
+    UI_AddTitle(scr, "主菜单");
+
+    list = lv_list_create(scr);
+    lv_obj_set_width(list, lv_pct(100));
+    lv_obj_set_flex_grow(list, 1);
+
+    for (uint32_t i = 0U; i < UI_MENU_ITEMS; i++)
+    {
+        lv_obj_t *btn = lv_list_add_button(list, NULL, s_MenuText[i]);
+
+        lv_obj_add_flag(btn, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+        lv_obj_add_event_cb(btn, UI_MenuItemCb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
+        s_MenuBtn[i] = btn;
+    }
+
+    UI_AddHint(scr, "up/down 选择  ok 确认");
+
+    s_Scr[UI_PAGE_MENU] = scr;
+}
+
+/* 摄像头页：启动提示（进入后才上电启动摄像头） */
+static void UI_CamBuild(void)
+{
+    lv_obj_t *scr = UI_NewScreen();
+
+    lv_obj_set_flex_align(scr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    UI_AddTitle(scr, "摄像头");
+
+    s_CamSpinner = lv_spinner_create(scr);
+    lv_obj_set_size(s_CamSpinner, 56, 56);
+
+    s_CamLabel = UI_AddText(scr, "正在启动摄像头…");
+
+    UI_AddHint(scr, "back 返回");
+
+    s_Scr[UI_PAGE_CAMERA] = scr;
+}
+
+/* 系统信息页 */
+static void UI_InfoBuild(void)
+{
+    lv_obj_t *scr = UI_NewScreen();
+
+    UI_AddTitle(scr, "系统信息");
+
+    UI_AddText(scr, "MCU  STM32H743VGT6\n主频  480 MHz\n显示  280x240 RGB565");
+
+    s_InfoDyn = UI_AddText(scr, "");
+
+    UI_AddBackButton(scr, UI_PAGE_INFO);
+
+    s_Scr[UI_PAGE_INFO] = scr;
+}
+
+/* 关于页 */
+static void UI_AboutBuild(void)
+{
+    lv_obj_t *scr = UI_NewScreen();
+
+    UI_AddTitle(scr, "关于");
+
+    UI_AddText(scr, "FK743M3-VGT6 开发板\n串口命令\nup / down / ok / back");
+
+    UI_AddBackButton(scr, UI_PAGE_ABOUT);
+
+    s_Scr[UI_PAGE_ABOUT] = scr;
+}
+
+/* ========== 事件回调 ========== */
+
+/* 主菜单项被确认：进入对应应用页面 */
+static void UI_MenuItemCb(lv_event_t *e)
+{
+    uint32_t index = (uint32_t)(uintptr_t)lv_event_get_user_data(e);
+
+    UI_ShowPage((UiPage_t)(UI_PAGE_CAMERA + index));
+}
+
+/* 子页面返回：点击“返回”按钮，或焦点在按钮上时按 back 键 */
+static void UI_BackBtnCb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED)
+    {
+        UI_ShowPage(UI_PAGE_MENU);
+    }
+    else if ((lv_event_get_code(e) == LV_EVENT_KEY) && (lv_event_get_key(e) == LV_KEY_ESC))
+    {
+        UI_ShowPage(UI_PAGE_MENU);
+    }
+}
+
+/* ========== 页面切换 ========== */
+
+/* 切换页面：重置焦点组、恢复 LVGL 刷新与输入；摄像头页走显示所有权交接 */
+static void UI_ShowPage(UiPage_t page)
+{
+    lv_screen_load_anim_t anim = (page == UI_PAGE_MENU) ? LV_SCR_LOAD_ANIM_MOVE_RIGHT : LV_SCR_LOAD_ANIM_MOVE_LEFT;
+
+    /* 焦点组只保留新页面的控件，避免按键落到隐藏页面上 */
+    lv_group_remove_all_objs(s_Group);
+    if (page == UI_PAGE_MENU)
+    {
+        for (uint32_t i = 0U; i < UI_MENU_ITEMS; i++)
+        {
+            lv_group_add_obj(s_Group, s_MenuBtn[i]);
+        }
+        lv_group_focus_obj(s_MenuBtn[0]);
+    }
+    else if (s_BackBtn[page] != NULL)
+    {
+        lv_group_add_obj(s_Group, s_BackBtn[page]);
+        lv_group_focus_obj(s_BackBtn[page]);
+    }
+
+    s_Page = page;
+
+    if (page == UI_PAGE_CAMERA)
+    {
+        /* 摄像头页不做切换动画：紧接着要整帧推屏并把显示交给摄像头 */
+        lv_screen_load(s_Scr[page]);
+        s_ScreenLoaded = true;
+        UI_CamEnter();
+        return;
+    }
+
+    lv_indev_enable(s_Indev, true);
+    lv_timer_resume(lv_display_get_refr_timer(s_Disp));
+
+    if (s_ScreenLoaded)
+    {
+        lv_screen_load_anim(s_Scr[page], anim, UI_PAGE_ANIM_MS, 0U, false);
+    }
+    else
+    {
+        lv_screen_load(s_Scr[page]);
+        s_ScreenLoaded = true;
+    }
+
+    lv_obj_invalidate(s_Scr[page]);   /* 缓冲里可能残留摄像头画面，强制整帧重绘 */
+
+    if (page == UI_PAGE_INFO)
+    {
+        s_InfoTick = lv_tick_get();
+        UI_InfoRefresh();
+    }
+}
+
+/* ========== 摄像头页 ========== */
+
+/* 进入摄像头页：先把“正在启动”整帧推上屏，再把显示交给摄像头任务 */
+static void UI_CamEnter(void)
+{
+    lv_label_set_text(s_CamLabel, "正在启动摄像头…");
+    lv_obj_remove_flag(s_CamSpinner, LV_OBJ_FLAG_HIDDEN);
+    lv_refr_now(s_Disp);                                  /* 阻塞式整帧推屏，保证提示已上屏 */
+
+    lv_timer_pause(lv_display_get_refr_timer(s_Disp));    /* 之后 LVGL 不再推屏，避免和摄像头抢总线 */
+    lv_indev_enable(s_Indev, false);                      /* 摄像头页按键由页面状态机自己处理 */
+
+    LCD_Release(LCD_OWNER_UI);                            /* 内部会等在途整帧 DMA 发完 */
+    Camera_Start();
+
+    s_CamState = CAMUI_STARTING;
+    Uart_Printf("[UI] camera starting\r\n");
+}
+
+/* 摄像头启动失败：收起转圈，显示原因 */
+static void UI_CamShowError(CamFail_t reason)
+{
+    const char *text;
+
+    switch (reason)
+    {
+    case CAM_FAIL_SENSOR:  text = "摄像头启动失败\n传感器无响应"; break;
+    case CAM_FAIL_DISPLAY: text = "摄像头启动失败\n显示被占用";   break;
+    case CAM_FAIL_CAPTURE: text = "摄像头启动失败\n采集启动失败"; break;
+    default:               text = "摄像头启动失败";             break;
+    }
+
+    lv_obj_add_flag(s_CamSpinner, LV_OBJ_FLAG_HIDDEN);
+    lv_label_set_text(s_CamLabel, text);
+    lv_obj_invalidate(s_Scr[UI_PAGE_CAMERA]);
+
+    Uart_Printf("[UI] camera start fail (reason=%d)\r\n", (int)reason);
+}
+
+/* 摄像头页状态机：等待显示交接 / 失败回退 / 只认 back 键退出 */
+static void UI_CamProcess(void)
+{
+    uint32_t key;
+    CamState_t state = Camera_GetState();
+
+    switch (s_CamState)
+    {
+    case CAMUI_STARTING:
+        if (state == CAM_STATE_RUNNING)
+        {
+            s_CamState = CAMUI_RUNNING;
+            Uart_Printf("[UI] camera running, send 'back' to exit\r\n");
+        }
+        else if (state == CAM_STATE_ERROR)
+        {
+            /* 摄像头任务已掉电并释放显示：UI 收回所有权，显示失败原因 */
+            (void)LCD_Acquire(LCD_OWNER_UI);
+            UI_CamShowError(Camera_GetError());
+            lv_timer_resume(lv_display_get_refr_timer(s_Disp));
+            s_CamState = CAMUI_ERROR;
+        }
+        break;
+
+    case CAMUI_RUNNING:
+        if (state != CAM_STATE_RUNNING)
+        {
+            /* 摄像头已被外部停止（例如串口直接请求）：等它释放显示后回主菜单 */
+            s_CamState = CAMUI_STOPPING;
+        }
+        else if (UI_PopKey(&key) && (key == LV_KEY_ESC))
+        {
+            Camera_Stop();
+            s_CamState = CAMUI_STOPPING;
+        }
+        break;
+
+    case CAMUI_STOPPING:
+        if (state == CAM_STATE_IDLE)
+        {
+            (void)LCD_Acquire(LCD_OWNER_UI);
+            UI_ShowPage(UI_PAGE_MENU);   /* 内部恢复刷新与输入设备 */
+        }
+        break;
+
+    case CAMUI_ERROR:
+        if (UI_PopKey(&key) && (key == LV_KEY_ESC))
+        {
+            UI_ShowPage(UI_PAGE_MENU);
+        }
+        break;
+
+    default:
+        break;
+    }
+}
+
+/* ========== 系统信息页 ========== */
+
+/* 动态行：运行时间 + LVGL 堆占用 */
+static void UI_InfoRefresh(void)
+{
+    lv_mem_monitor_t mon;
+    uint32_t sec = osKernelGetTickCount() / 1000U;
+
+    lv_mem_monitor(&mon);
+    lv_label_set_text_fmt(s_InfoDyn, "运行  %02u:%02u:%02u\nLVGL 堆  %u/%u KB",
+                          (unsigned)(sec / 3600U), (unsigned)((sec / 60U) % 60U), (unsigned)(sec % 60U),
+                          (unsigned)((mon.total_size - mon.free_size) / 1024U),
+                          (unsigned)(mon.total_size / 1024U));
+}
+
+/* ========== 对外接口 ========== */
+
+void UI_PagesInit(lv_display_t *disp, lv_indev_t *indev, lv_group_t *group)
+{
+    s_Disp  = disp;
+    s_Indev = indev;
+    s_Group = group;
+
+    UI_MenuBuild();
+    UI_CamBuild();
+    UI_InfoBuild();
+    UI_AboutBuild();
+
+    UI_ShowPage(UI_PAGE_MENU);
+}
+
+void UI_PagesProcess(void)
+{
+    if (s_Page == UI_PAGE_CAMERA)
+    {
+        UI_CamProcess();
+    }
+    else if (s_Page == UI_PAGE_INFO)
+    {
+        if (lv_tick_elaps(s_InfoTick) >= UI_INFO_PERIOD_MS)
+        {
+            s_InfoTick = lv_tick_get();
+            UI_InfoRefresh();
+        }
+    }
+}

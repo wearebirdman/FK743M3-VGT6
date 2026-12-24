@@ -45,6 +45,13 @@ Ov5640Err_t OV5640_HwPowerOn(void)
     return OV5640_OK;
 }
 
+/* 掉电：PWDN 拉高后传感器停止工作，退出摄像头应用时调用以省电 */
+void OV5640_HwPowerDown(void)
+{
+    HAL_GPIO_WritePin(OV5640_PWDN_PORT, OV5640_PWDN_PIN, GPIO_PIN_SET);
+    HAL_Delay(OV5640_PWDN_HOLD_MS);
+}
+
 /* 软复位：先把主时钟切回输入时钟，再触发软件复位 */
 Ov5640Err_t OV5640_SoftReset(void)
 {
