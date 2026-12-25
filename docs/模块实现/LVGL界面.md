@@ -1,0 +1,31 @@
+# 模块 · LVGL 界面
+
+> [索引](../README.md)　|　LVGL v9.2.2 精简版（`Middlewares/Third_Party/lvgl`），280×240，串口按键输入
+
+## 1. 移植层（[ui_task.c](file:///d:/.wm/MCU/STM32H7xx/FK743M3-VGT6/APP/ui/ui_task.c)）
+
+- **配置**：`lv_conf.h` 放在 lvgl 目录内（靠 `__has_include` 命中），EIDE 包含路径需含该目录；`LV_USE_FONT_COMPRESSED=1`（内部 RLE 字库必需）；断言 `LV_USE_ASSERT_NULL/MALLOC=1`、`LV_USE_LOG=0`——触发后静默 `while(1)`，界面卡死先怀疑断言。
+- **显示**：`lv_display_create(280,240)` + FULL 渲染模式，绘制缓冲直接复用 `LCD_GetShowBuffer()`（零新增 RAM）；`flush_cb`：`LCD_WaitFlushIdle` → `LCD_FlushBuffer(UI)` → 等 DMA 发完才返回（单缓冲，LVGL 马上覆盖）。整帧完成回调里调 `lv_display_flush_ready()`。
+- **输入**：`LV_INDEV_TYPE_KEYPAD` + 焦点组；读回调每次"按下"后补一次"松开"（LVGL 只在跳变派发）。键值来自串口命令，经 8 项环形缓冲（临界区）传递。
+- **与摄像头互斥**：显示所有权不在 UI 时**完全不跑 `lv_timer_handler()`**，避免抢缓冲撕裂。
+- 任务：10 ms 周期、栈 6 KB、Normal。
+
+## 2. 页面层（[ui_pages.c](file:///d:/.wm/MCU/STM32H7xx/FK743M3-VGT6/APP/ui/ui_pages.c)）
+
+主菜单（摄像头/系统信息/关于/资源烧录）+ 各子页。要点：
+
+- 切页 `lv_screen_load_anim()`（220 ms），焦点组每次清空重加，防按键落到隐藏页。
+- 摄像头页交接状态机 `STARTING/RUNNING/STOPPING/ERROR`：进入时先 `lv_refr_now()` 把"正在启动…"推上屏，再暂停 LVGL、`LCD_Release(UI)`、`Camera_Start()`；RUNNING 只认 `back`；失败/停止后 UI 收回显示、恢复刷新、回主菜单强制重绘。
+- 资源烧录页：进入 `FlashRes_Start()`、每 200 ms 轮询进度，离开 `FlashRes_Stop()` + 恢复外拓字库，见 [外拓Flash与字库](外拓Flash与字库.md)。
+
+命令入口在 [ui_cmd.c](file:///d:/.wm/MCU/STM32H7xx/FK743M3-VGT6/APP/ui/ui_cmd.c)：覆盖弱回调 `Uart_OnLine()`，把 `up/down/left/right/ok/back/help` 转键值；摄像头非 IDLE 时 `back` **直接 `Camera_Stop()`**，不经 UI 状态机，保证任何情况都能退出。
+
+## 3. 字库
+
+- **内部保底**：[tools/gen_font.ps1](file:///d:/.wm/MCU/STM32H7xx/FK743M3-VGT6/tools/gen_font.ps1)（`npx lv_font_conv` + simhei）扫描 `APP/ui` 字符串生成，仅收录实际用到的 82 字，RLE 压缩。**改界面文字必须重跑**，否则新汉字是方块。
+- **外拓全量**：`res_font` 从 QSPI Flash 映射直读约 4000 字（16/24 px），主题/标题字体优先取 `ResFont_Get()`，NULL 自动回退内部库。细节见 [外拓Flash与字库](外拓Flash与字库.md)。
+- 英文字库 LVGL 自带 Montserrat 多字号（默认开 14px），改 `lv_conf.h` 宏即可。
+
+## 4. 构建注意
+
+EIDE `excludeList` 排除了 `lv_blend_helium.S`/`lv_blend_neon.S`（无条件 include C 头导致汇编报错；本工程 `LV_USE_DRAW_SW_ASM=NONE` 用不到）。LVGL 目录下 50 个 `.cpp` 可正常编为空单元，无需排除。

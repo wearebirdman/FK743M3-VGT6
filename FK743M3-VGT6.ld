@@ -187,6 +187,17 @@ SECTIONS
     __bss_end__ = _ebss;
   } >DTCMRAM
 
+  /* User_heap_stack section, used to check that there is enough RAM left */
+  ._user_heap_stack :
+  {
+    . = ALIGN(8);
+    PROVIDE ( end = . );
+    PROVIDE ( _end = . );
+    . = . + _Min_Heap_Size;
+    . = . + _Min_Stack_Size;
+    . = ALIGN(8);
+  } >DTCMRAM
+
   /* DMA 缓冲区：H743 的 DMA1/DMA2 无法访问 DTCM，必须落在 AXI SRAM（RAM 区） */
   . = ALIGN(4);
   .dma_buffer (NOLOAD) :
@@ -228,19 +239,6 @@ SECTIONS
     *(.font_ram*)
     . = ALIGN(32);
   } >RAM_D2
-
-  /* User_heap_stack section, used to check that there is enough RAM left */
-  ._user_heap_stack :
-  {
-    . = ALIGN(8);
-    PROVIDE ( end = . );
-    PROVIDE ( _end = . );
-    . = . + _Min_Heap_Size;
-    . = . + _Min_Stack_Size;
-    . = ALIGN(8);
-  } >DTCMRAM
-
-
 
   /* Remove information from the standard libraries */
   /DISCARD/ :
