@@ -18,7 +18,7 @@
 
 /* ========== 任务参数 ========== */
 #define NET_TASK_STACK         (512U * 4U)      /* 2 KB：只做切片拷贝与 UDP 发送 */
-#define NET_PRINT_PERIOD       20U              /* 每 20 帧打印一次统计（20fps 下约 1s） */
+#define NET_PRINT_PERIOD       30U              /* 每 30 帧打印一次统计（30fps 下约 1s） */
 
 /* ========== 帧头（20 字节，小端，PC 端按同样布局解析） ========== */
 typedef struct __attribute__((packed))

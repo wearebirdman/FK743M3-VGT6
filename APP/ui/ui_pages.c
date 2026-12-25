@@ -11,8 +11,6 @@
 #include "lvgl.h"
 #include "usart.h"
 
-/* 页面切换动画时长 [ms] */
-#define UI_PAGE_ANIM_MS      220U
 /* 系统信息页动态行刷新周期 [ms] */
 #define UI_INFO_PERIOD_MS    500U
 /* 资源烧录页状态刷新周期 [ms] */
@@ -46,7 +44,6 @@ static uint32_t     s_InfoTick;              /* 上次刷新系统信息的时�
 static uint32_t     s_FlashTick;             /* 上次刷新烧录状态的时间戳 */
 static uint8_t      s_FlashActive;           /* 烧录页已 Start 标志 */
 static FrUiState_t  s_FlashLast = FR_UI_IDLE; /* 上次烧录状态（变化才重绘） */
-static bool         s_ScreenLoaded;          /* 首次加载屏幕不做切换动画 */
 
 /* 主菜单文字：下标 + UI_PAGE_CAMERA 即目标页面 */
 static const char *const s_MenuText[UI_MENU_ITEMS] = { "摄像头", "系统信息", "关于", "资源烧录" };
@@ -135,6 +132,8 @@ static void UI_MenuBuild(void)
     list = lv_list_create(scr);
     lv_obj_set_width(list, lv_pct(100));
     lv_obj_set_flex_grow(list, 1);
+    /* 焦点切换不做滚动动画：动画期间连续整帧推屏，无 TE 同步会撕出斜纹 */
+    lv_obj_set_style_anim_duration(list, 0U, 0);
 
     for (uint32_t i = 0U; i < UI_MENU_ITEMS; i++)
     {
@@ -243,8 +242,6 @@ static void UI_BackBtnCb(lv_event_t *e)
 /* 切换页面：重置焦点组、恢复 LVGL 刷新与输入；摄像头页走显示所有权交接 */
 static void UI_ShowPage(UiPage_t page)
 {
-    lv_screen_load_anim_t anim = (page == UI_PAGE_MENU) ? LV_SCR_LOAD_ANIM_MOVE_RIGHT : LV_SCR_LOAD_ANIM_MOVE_LEFT;
-
     /* 焦点组只保留新页面的控件，避免按键落到隐藏页面上 */
     lv_group_remove_all_objs(s_Group);
     if (page == UI_PAGE_MENU)
@@ -272,9 +269,8 @@ static void UI_ShowPage(UiPage_t page)
 
     if (page == UI_PAGE_CAMERA)
     {
-        /* 摄像头页不做切换动画：紧接着要整帧推屏并把显示交给摄像头 */
+        /* 摄像头页紧接着要整帧推屏并把显示交给摄像头 */
         lv_screen_load(s_Scr[page]);
-        s_ScreenLoaded = true;
         UI_CamEnter();
         return;
     }
@@ -282,15 +278,8 @@ static void UI_ShowPage(UiPage_t page)
     lv_indev_enable(s_Indev, true);
     lv_timer_resume(lv_display_get_refr_timer(s_Disp));
 
-    if (s_ScreenLoaded)
-    {
-        lv_screen_load_anim(s_Scr[page], anim, UI_PAGE_ANIM_MS, 0U, false);
-    }
-    else
-    {
-        lv_screen_load(s_Scr[page]);
-        s_ScreenLoaded = true;
-    }
+    /* 页面直接切换、不做滑动动画：动画期间连续整帧推屏会撕出斜纹 */
+    lv_screen_load(s_Scr[page]);
 
     lv_obj_invalidate(s_Scr[page]);   /* 缓冲里可能残留摄像头画面，强制整帧重绘 */
 

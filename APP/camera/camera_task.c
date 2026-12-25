@@ -14,9 +14,9 @@
 /* ========== 任务参数 ========== */
 #define CAMERA_TASK_STACK       (256U * 4U)     /* 1 KB，任务做采集调度/裁切推屏/统计打印 */
 #define CAMERA_RETRY_MAX        3U              /* 探测芯片重试次数 */
-#define CAMERA_PRINT_PERIOD     60U             /* 每 60 帧打印一次统计（20fps 下约 3s） */
+#define CAMERA_PRINT_PERIOD     90U             /* 每 90 帧打印一次统计（30fps 下约 3s） */
 
-/* 显示抽帧系数：1=每帧都显示（20fps 采集 → 20fps 显示），2=每两帧显示（30fps 采集 → 15fps 显示） */
+/* 显示抽帧系数：1=每帧都显示（30fps 采集 → 30fps 显示），2=每两帧显示（30fps 采集 → 15fps 显示） */
 #define CAMERA_DISPLAY_DIV      1U
 
 static osThreadId_t s_CameraTaskHandle;         /* 任务句柄（ISR 通知目标） */
@@ -167,7 +167,7 @@ static void Cam_DoStart(void)
     }
 
     s_State = CAM_STATE_RUNNING;
-    Uart_Printf("[Cam] 320x240 RGB565 capture 20fps, display 20fps\r\n");
+    Uart_Printf("[Cam] 320x240 RGB565 capture 30fps, display 30fps\r\n");
 }
 
 /* 停止：等在途整帧发完 → 停采集 → 传感器掉电 → 释放显示 */
@@ -182,7 +182,7 @@ static void Cam_DoStop(void)
     Uart_Printf("[Cam] capture stopped\r\n");
 }
 
-/* 单帧处理：视觉 → 网络 → 裁切叠加推屏（20fps，与采集同帧率） */
+/* 单帧处理：视觉 → 网络 → 裁切叠加推屏（30fps，与采集同帧率） */
 static void Cam_ProcessFrame(void)
 {
     const uint16_t *frame = (const uint16_t *)Cam_GetFrame();

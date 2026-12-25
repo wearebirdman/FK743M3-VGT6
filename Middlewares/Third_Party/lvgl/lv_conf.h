@@ -59,4 +59,8 @@
 #define LV_USE_THEME_MONO       0
 #define LV_USE_ANIMIMG          0
 
+/* 主题样式过渡时长归零：按压/焦点变化即时生效，避免过渡期间连续整帧推屏撕出斜纹
+ * （注意不能用 lv_obj_set_style_transition(obj, NULL, 0) 关过渡，LVGL 解引用会硬故障） */
+#define LV_THEME_DEFAULT_TRANSITION_TIME  0
+
 #endif /* LV_CONF_H */

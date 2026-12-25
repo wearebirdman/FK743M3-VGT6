@@ -6,7 +6,7 @@
 /* 单段像素数：67200 分两段，且小于 HAL_SPI_Transmit_DMA 的 uint16_t 上限 */
 #define LCD_SEND_CHUNK      33600U
 
-/* 等待整帧 DMA 完成的超时 [ms]：正常一帧约 21.5 ms，超时说明丢了完成中断 */
+/* 等待整帧 DMA 完成的超时 [ms]：60Mbit/s 下正常一帧约 17.9 ms，超时说明丢了完成中断 */
 #define LCD_FLUSH_TIMEOUT_MS 60U
 
 /* ========== 模块私有状态 ========== */
@@ -302,7 +302,9 @@ void LCD_Init(void)
     Lcd_WriteCmd(0xC2); Lcd_WriteData8(0x01);                 /* VDV/VRH 用户可调 */
     Lcd_WriteCmd(0xC3); Lcd_WriteData8(0x12);                 /* VRH */
     Lcd_WriteCmd(0xC4); Lcd_WriteData8(0x20);                 /* VDV */
-    Lcd_WriteCmd(0xC6); Lcd_WriteData8(0x0F);                 /* 刷新帧率 60Hz */
+    /* 帧率保持厂家验证值 0x0F：实测写 0x08 后面板不显示（低扫描率与 VCOM 0xBB 失配），
+     * 写 0x1E 斜纹无变化（超出上限被钳位）——降扫描率路线在本屏不可行，撕裂靠单帧推屏抑制 */
+    Lcd_WriteCmd(0xC6); Lcd_WriteData8(0x0F);
     Lcd_WriteCmd(0xD0);                                       /* 电源控制 */
     Lcd_WriteData8(0xA4); Lcd_WriteData8(0xA1);
 
@@ -507,7 +509,7 @@ bool LCD_IsFlushBusy(void)
     return s_FlushBusy;
 }
 
-/* 阻塞等待在途整帧 DMA 发完（整帧 50 Mbit/s 下最长约 21.5 ms） */
+/* 阻塞等待在途整帧 DMA 发完（整帧 60 Mbit/s 下最长约 17.9 ms） */
 void LCD_WaitFlushIdle(void)
 {
     uint32_t tick = HAL_GetTick();
