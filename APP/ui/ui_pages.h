@@ -9,6 +9,7 @@ typedef enum {
     UI_PAGE_CAMERA,     /* 摄像头应用：进入才上电启动，退出即断电 */
     UI_PAGE_INFO,       /* 系统信息 */
     UI_PAGE_ABOUT,      /* 关于 */
+    UI_PAGE_FLASH,      /* 资源烧录：UDP 接收数据写入外拓 Flash */
     UI_PAGE_COUNT,
 } UiPage_t;
 

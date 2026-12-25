@@ -5,6 +5,8 @@
 #include "cmsis_os2.h"
 
 #include "camera_task.h"
+#include "flash_res.h"
+#include "res_font.h"
 #include "lcd_st7789.h"
 #include "lvgl.h"
 #include "usart.h"
@@ -13,8 +15,10 @@
 #define UI_PAGE_ANIM_MS      220U
 /* 系统信息页动态行刷新周期 [ms] */
 #define UI_INFO_PERIOD_MS    500U
+/* 资源烧录页状态刷新周期 [ms] */
+#define UI_FLASH_PERIOD_MS   200U
 /* 主菜单项数 */
-#define UI_MENU_ITEMS        3U
+#define UI_MENU_ITEMS        4U
 
 /* 摄像头页状态：显示所有权在 UI 与摄像头任务之间交接 */
 typedef enum {
@@ -34,20 +38,25 @@ static lv_obj_t *s_BackBtn[UI_PAGE_COUNT];   /* 子页面“返回”按钮（�
 static lv_obj_t *s_CamSpinner;               /* 摄像头页：启动转圈 */
 static lv_obj_t *s_CamLabel;                 /* 摄像头页：状态 / 失败原因 */
 static lv_obj_t *s_InfoDyn;                  /* 系统信息页：动态行 */
+static lv_obj_t *s_FlashLabel;               /* 资源烧录页：进度 / 结果 */
 
 static UiPage_t     s_Page;                  /* 当前页面 */
 static CamUiState_t s_CamState;              /* 摄像头页状态 */
 static uint32_t     s_InfoTick;              /* 上次刷新系统信息的时间戳 */
+static uint32_t     s_FlashTick;             /* 上次刷新烧录状态的时间戳 */
+static uint8_t      s_FlashActive;           /* 烧录页已 Start 标志 */
+static FrUiState_t  s_FlashLast = FR_UI_IDLE; /* 上次烧录状态（变化才重绘） */
 static bool         s_ScreenLoaded;          /* 首次加载屏幕不做切换动画 */
 
 /* 主菜单文字：下标 + UI_PAGE_CAMERA 即目标页面 */
-static const char *const s_MenuText[UI_MENU_ITEMS] = { "摄像头", "系统信息", "关于" };
+static const char *const s_MenuText[UI_MENU_ITEMS] = { "摄像头", "系统信息", "关于", "资源烧录" };
 
 static void UI_ShowPage(UiPage_t page);
 static void UI_MenuItemCb(lv_event_t *e);
 static void UI_BackBtnCb(lv_event_t *e);
 static void UI_CamEnter(void);
 static void UI_InfoRefresh(void);
+static void UI_FlashRefresh(void);
 
 /* ========== 页面搭建 ========== */
 
@@ -69,8 +78,10 @@ static lv_obj_t *UI_AddTitle(lv_obj_t *scr, const char *text)
 {
     lv_obj_t *label = lv_label_create(scr);
 
+    const lv_font_t *title = ResFont_Get(RF_24);   /* 外拓全量标题字库，未加载则用内部保底库 */
+
     lv_label_set_text(label, text);
-    lv_obj_set_style_text_font(label, &ui_font_cn_24, LV_PART_MAIN);
+    lv_obj_set_style_text_font(label, (title != NULL) ? title : &ui_font_cn_24, LV_PART_MAIN);
     lv_obj_set_style_text_color(label, lv_color_hex(0x7FB4FF), LV_PART_MAIN);
 
     return label;
@@ -188,6 +199,22 @@ static void UI_AboutBuild(void)
     s_Scr[UI_PAGE_ABOUT] = scr;
 }
 
+/* 资源烧录页：UDP 接收数据写入外拓 Flash */
+static void UI_FlashBuild(void)
+{
+    lv_obj_t *scr = UI_NewScreen();
+
+    UI_AddTitle(scr, "资源烧录");
+
+    s_FlashLabel = UI_AddText(scr, "等待 PC 连接…");
+
+    UI_AddHint(scr, "PC 运行 flash_send.py\n目标 192.168.1.100:5001\nback 返回");
+
+    UI_AddBackButton(scr, UI_PAGE_FLASH);
+
+    s_Scr[UI_PAGE_FLASH] = scr;
+}
+
 /* ========== 事件回调 ========== */
 
 /* 主菜单项被确认：进入对应应用页面 */
@@ -234,6 +261,13 @@ static void UI_ShowPage(UiPage_t page)
         lv_group_focus_obj(s_BackBtn[page]);
     }
 
+    /* 离开烧录页时解绑 UDP（进入时在下方处理） */
+    if ((s_FlashActive != 0U) && (page != UI_PAGE_FLASH))
+    {
+        s_FlashActive = 0U;
+        FlashRes_Stop();
+    }
+
     s_Page = page;
 
     if (page == UI_PAGE_CAMERA)
@@ -264,6 +298,14 @@ static void UI_ShowPage(UiPage_t page)
     {
         s_InfoTick = lv_tick_get();
         UI_InfoRefresh();
+    }
+    else if (page == UI_PAGE_FLASH)
+    {
+        lv_label_set_text(s_FlashLabel, "等待 PC 连接…");
+        s_FlashLast   = FR_UI_IDLE;
+        s_FlashTick   = lv_tick_get();
+        s_FlashActive = (FlashRes_Start() == 0) ? 1U : 0U;
+        UI_FlashRefresh();   /* Start 失败时立刻显示原因 */
     }
 }
 
@@ -378,6 +420,57 @@ static void UI_InfoRefresh(void)
                           (unsigned)(mon.total_size / 1024U));
 }
 
+/* ========== 资源烧录页 ========== */
+
+/* 轮询烧录任务状态并刷新文本（进度每 200 ms 刷新，其余状态变化即刷） */
+static void UI_FlashRefresh(void)
+{
+    FrStatus_t st;
+
+    FlashRes_GetStatus(&st);
+
+    /* FlashRes_Start 失败时状态直接是 FAIL，但会话未开启 */
+    if (st.state == FR_UI_FAIL)
+    {
+        const char *why;
+
+        switch (st.err)
+        {
+        case FR_ERR_FLASH: why = "外拓Flash异常";   break;
+        case FR_ERR_NET:   why = "网络未就绪";      break;
+        case FR_ERR_PARAM: why = "参数错误";        break;
+        case FR_ERR_CRC:   why = "校验失败";        break;
+        default:           why = "未知错误";        break;
+        }
+        lv_label_set_text_fmt(s_FlashLabel, "烧录失败\n%s", why);
+        s_FlashLast = st.state;
+        return;
+    }
+
+    if (st.state == FR_UI_RECV)
+    {
+        lv_label_set_text_fmt(s_FlashLabel, "接收中\n%u / %u KB",
+                              (unsigned)(st.recv / 1024U), (unsigned)(st.total / 1024U));
+        s_FlashLast = st.state;
+        return;
+    }
+
+    if (st.state == s_FlashLast)
+    {
+        return;   /* 静态状态不重绘 */
+    }
+
+    switch (st.state)
+    {
+    case FR_UI_IDLE:   lv_label_set_text(s_FlashLabel, "等待 PC 连接…"); break;
+    case FR_UI_ERASE:  lv_label_set_text(s_FlashLabel, "擦除外拓 Flash…"); break;
+    case FR_UI_VERIFY: lv_label_set_text(s_FlashLabel, "回读校验中…"); break;
+    case FR_UI_DONE:   lv_label_set_text(s_FlashLabel, "烧录完成\nback 返回"); break;
+    default: break;
+    }
+    s_FlashLast = st.state;
+}
+
 /* ========== 对外接口 ========== */
 
 void UI_PagesInit(lv_display_t *disp, lv_indev_t *indev, lv_group_t *group)
@@ -390,6 +483,7 @@ void UI_PagesInit(lv_display_t *disp, lv_indev_t *indev, lv_group_t *group)
     UI_CamBuild();
     UI_InfoBuild();
     UI_AboutBuild();
+    UI_FlashBuild();
 
     UI_ShowPage(UI_PAGE_MENU);
 }
@@ -406,6 +500,14 @@ void UI_PagesProcess(void)
         {
             s_InfoTick = lv_tick_get();
             UI_InfoRefresh();
+        }
+    }
+    else if (s_Page == UI_PAGE_FLASH)
+    {
+        if (lv_tick_elaps(s_FlashTick) >= UI_FLASH_PERIOD_MS)
+        {
+            s_FlashTick = lv_tick_get();
+            UI_FlashRefresh();
         }
     }
 }

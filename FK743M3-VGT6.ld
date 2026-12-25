@@ -219,6 +219,16 @@ SECTIONS
     _lvgl_heap_end = .;
   } >RAM_D2
 
+  /* 外拓全量字库 RAM 数据（字形描述/位图位序/cmap 列表）：
+   * DTCM 已满，固定放 D2 剩余空间，仅 res_font.c 使用，加载时填充无需启动清零 */
+  .font_ram (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.font_ram)
+    *(.font_ram*)
+    . = ALIGN(32);
+  } >RAM_D2
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack :
   {

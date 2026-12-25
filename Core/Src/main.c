@@ -33,6 +33,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "camera_task.h"
+#include "flash_res.h"
 #include "net_task.h"
 #include "ui_task.h"
 #include "vision_task.h"
@@ -123,6 +124,7 @@ int main(void)
   Camera_Init();
   Vision_Init();
   Net_Init();
+  FlashRes_Init();
   UI_Init();
   /* USER CODE END 2 */
 

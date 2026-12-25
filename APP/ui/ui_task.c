@@ -8,6 +8,7 @@
 
 #include "lcd_st7789.h"
 #include "lvgl.h"
+#include "res_font.h"
 #include "usart.h"
 
 /* ========== 任务参数 ========== */
@@ -139,9 +140,17 @@ static void UI_LvglInit(void)
     lv_display_set_flush_cb(s_Disp, UI_FlushCb);
     LCD_SetFlushDoneCallback(UI_FlushDone);
 
+    /* 外拓全量字库：成功则主题用外拓 16px（内部库作 fallback），失败/未烧录用内部保底库 */
+    ResFont_Load();
+    const lv_font_t *body = ResFont_Get(RF_16);
+    if (body == NULL)
+    {
+        body = &ui_font_cn_16;
+    }
+
     /* 深色主题 + 中文字库（主题把字库设在屏幕上，子控件继承） */
     lv_display_set_theme(s_Disp, lv_theme_default_init(s_Disp, lv_color_hex(0x4C8DFF), lv_color_hex(0x1FC8A9),
-                                                      true, &ui_font_cn_16));
+                                                      true, body));
 
     /* 串口按键 → KEYPAD 输入设备 + 焦点组 */
     s_Indev = lv_indev_create();

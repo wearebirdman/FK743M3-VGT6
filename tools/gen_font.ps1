@@ -13,11 +13,13 @@
 .EXAMPLE
     pwsh -File tools\gen_font.ps1
     pwsh -File tools\gen_font.ps1 -Sizes 16,24 -Bpp 4
+    pwsh -File tools\gen_font.ps1 -FullBin    # 另生成全量 GB2312 一级字 bin（res/ 目录，供资源烧录）
 #>
 param(
     [int[]]  $Sizes = @(16, 24),
     [string] $Ttf   = "$env:WINDIR\Fonts\simhei.ttf",
-    [int]    $Bpp   = 4
+    [int]    $Bpp   = 4,
+    [switch] $FullBin
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,4 +78,34 @@ foreach ($size in $Sizes) {
 
     $kb = [math]::Round((Get-Item $out).Length / 1KB, 1)
     Write-Host ("  -> {0} ({1} KB)" -f $out, $kb)
+}
+
+# ---------- 3) 可选：全量 GB2312 一级字 bin（供资源烧录到外拓 Flash） ----------
+if ($FullBin) {
+    $symFile = Join-Path $PSScriptRoot 'gb2312_lv1.txt'
+    if (-not (Test-Path $symFile)) { throw "缺少字符表: $symFile" }
+    $resDir = Join-Path $root 'res'
+    if (-not (Test-Path $resDir)) { New-Item -ItemType Directory -Path $resDir | Out-Null }
+
+    $symbols = Get-Content $symFile -Raw -Encoding UTF8
+    foreach ($size in $Sizes) {
+        $out = Join-Path $resDir "font_cn_${size}_full.bin"
+        $binArgs = @(
+            '--yes', 'lv_font_conv',
+            '--font', $Ttf,
+            '--size', $size,
+            '--bpp', $Bpp,
+            '--format', 'bin',
+            '--no-compress',      # 读取端(res_font)直接按位抽取位图，不支持 RLE 压缩
+            '--symbols', $symbols,
+            '-r', '0x20-0x7E',
+            '-o', $out
+        )
+        Write-Host "生成 font_cn_${size}_full.bin ..."
+        & npx @binArgs
+        if ($LASTEXITCODE -ne 0) { throw "lv_font_conv bin 失败（size=$size）" }
+        $kb = [math]::Round((Get-Item $out).Length / 1KB, 1)
+        $rid = switch ($size) { 16 { 1 } 24 { 2 } default { 4 } }
+        Write-Host ("  -> {0} ({1} KB)  发送: python tools/flash_send.py {2} {3}" -f $out, $kb, (Split-Path $out -Leaf), $rid)
+    }
 }
