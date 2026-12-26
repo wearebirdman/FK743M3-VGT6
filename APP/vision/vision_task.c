@@ -39,7 +39,10 @@ static void Vis_Report(const VisResult_t *result, uint32_t frames)
                 (unsigned int)(blob->area * VIS_DECIM * VIS_DECIM));
 }
 
-/* 源坐标（320 域）转显示缓冲坐标（280 域）后填充，纯内存不碰 SPI */
+/* 源坐标（320 域）转显示缓冲坐标（280 域）后填充，纯内存不碰 SPI。
+ * 这里的裁切偏移 LCD_CROP_OFFSET 与 280 域宽高都是**横屏写入布局**下的量
+ * （320 源宽居中裁到 280）；竖屏布局下摄像头源高度不足、整帧直推本就不成立，
+ * 叠加层也随之不画——见 camera_task.c 的推屏分支。 */
 static void Vis_FillRect(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint16_t color)
 {
     int32_t bx = (int32_t)x - (int32_t)LCD_CROP_OFFSET;

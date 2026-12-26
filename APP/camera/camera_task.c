@@ -12,7 +12,7 @@
 #include "vision_task.h"
 
 /* ========== 任务参数 ========== */
-#define CAMERA_TASK_STACK       (256U * 4U)     /* 1 KB，任务做采集调度/裁切推屏/统计打印 */
+#define CAMERA_TASK_STACK       (512U * 4U)     /* 2 KB：vsnprintf + 8x8 旋转分块 + 采集调度/推屏 */
 #define CAMERA_RETRY_MAX        3U              /* 探测芯片重试次数 */
 #define CAMERA_PRINT_PERIOD     90U             /* 每 90 帧打印一次统计（30fps 下约 3s） */
 
@@ -194,12 +194,16 @@ static void Cam_ProcessFrame(void)
     /* 以太网发送：只记录最新帧指针，分片发送由 Net_Tx 任务完成 */
     Net_PushFrame((const uint8_t *)frame, frame_no);
 
-    /* 按抽帧系数决定本帧是否推屏；上一帧还没发完就直接丢弃，不阻塞采集 */
+    /* 按抽帧系数决定本帧是否推屏；上一帧还没发完就直接丢弃，不阻塞采集。
+     * 裁切按当前写入布局进行：320x240 源帧在横屏布局（280x240）下居中裁切可用，
+     * 竖屏布局（240x280）高度不足，LCD_CropToBuffer 返回 false，此处直接跳过推屏。 */
     if (((frame_no % CAMERA_DISPLAY_DIV) == 0U) && (!LCD_IsFlushBusy()))
     {
-        LCD_CropToBuffer(frame, CAM_OUT_WIDTH);
-        Vision_DrawOverlay();
-        (void)LCD_FlushBuffer(LCD_OWNER_CAMERA);
+        if (LCD_CropToBuffer(frame, CAM_OUT_WIDTH, CAM_OUT_HEIGHT))
+        {
+            Vision_DrawOverlay();
+            (void)LCD_FlushBuffer(LCD_OWNER_CAMERA);
+        }
     }
 
     if ((frame_no % CAMERA_PRINT_PERIOD) == 0U)

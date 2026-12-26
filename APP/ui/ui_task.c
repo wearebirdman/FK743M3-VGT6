@@ -34,28 +34,22 @@ static uint32_t UI_TickGet(void)
     return osKernelGetTickCount();
 }
 
-/* 整帧 DMA 发送完成（SPI DMA 中断上下文）：解除 LVGL 的 flush 等待 */
-static void UI_FlushDone(void)
-{
-    lv_display_flush_ready(s_Disp);
-}
-
-/* LVGL 整帧推屏：绘制缓冲就是 LCD 驱动的 280x240 整帧缓冲，直接走 SPI4 DMA
- * 单缓冲下必须等 DMA 发完再返回，否则 LVGL 会覆盖正在发送的数据 */
+/* LVGL 局部推屏：前半区 s_ShowBuf 作为绘制缓冲，后半区作为「按当前写入布局映射后」的
+ * DMA 发送缓冲（零新增 RAM）。映射只做横竖转置，镜像/180° 由硬件 MADCTL 负责。
+ * 拷贝完成后立即放行 flush_ready，允许 LVGL 并行渲染下一条带；
+ * 下一次进入本回调时先等上一次 DMA 发完，避免覆盖正在发送的后半区。
+ * 推屏失败（非持有者/容量超限）也要放行，否则 LVGL 会永久卡在等待 flush_ready。 */
 static void UI_FlushCb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
-    (void)area;
-    (void)px_map;   /* FULL 模式：整帧缓冲即显示内容，忽略脏区 */
-
     LCD_WaitFlushIdle();
 
-    if (!LCD_FlushBuffer(LCD_OWNER_UI))
-    {
-        lv_display_flush_ready(disp);   /* 显示被摄像头占用或总线忙：本帧丢弃，立刻放行 */
-        return;
-    }
+    (void)LCD_FlushRect(LCD_OWNER_UI,
+                        (uint16_t)area->x1, (uint16_t)area->y1,
+                        (uint16_t)area->x2, (uint16_t)area->y2,
+                        (const uint16_t *)px_map);
 
-    LCD_WaitFlushIdle();   /* 完成回调（中断）里会调用 lv_display_flush_ready */
+    /* px_map 数据已拷入缓冲后半区，可立即解除等待；切换所有权时 LCD_Release 会等待在途 DMA 结束 */
+    lv_display_flush_ready(disp);
 }
 
 /* ========== 按键缓冲 ========== */
@@ -127,18 +121,19 @@ static void UI_KeyReadCb(lv_indev_t *indev, lv_indev_data_t *data)
 /* LCD 上电 → LVGL 初始化 → 注册显示 / 输入设备 / 主题 */
 static void UI_LvglInit(void)
 {
-    LCD_Init();                              /* 面板初始化：横屏 280x240、清屏、开背光 */
+    LCD_Init();                              /* 面板初始化：硬件方向=正、写入布局=横屏、清屏、开背光 */
     (void)LCD_Acquire(LCD_OWNER_UI);         /* UI 先持有显示所有权，进入摄像头应用时再交接 */
 
     lv_init();
     lv_tick_set_cb(UI_TickGet);
 
-    /* 绘制缓冲直接复用 LCD 整帧缓冲（零新增 RAM），FULL 模式每次整帧重绘 */
-    s_Disp = lv_display_create(LCD_SHOW_WIDTH, LCD_SHOW_HEIGHT);
+    /* 绘制缓冲复用 LCD 显示缓冲前半区（67200 B），PARTIAL 模式只重绘并推送脏区，
+     * 后半区在驱动内作「按写入布局映射后」的 DMA 发送缓冲（零新增 RAM，显著缩短菜单切换时的推屏耗时）。
+     * 显示分辨率取当前写入布局的逻辑宽高；运行期若切换横竖屏，须同步调 lv_display_set_resolution()。 */
+    s_Disp = lv_display_create(LCD_GetLogicalWidth(), LCD_GetLogicalHeight());
     lv_display_set_color_format(s_Disp, LV_COLOR_FORMAT_RGB565);
-    lv_display_set_buffers(s_Disp, LCD_GetShowBuffer(), NULL, LCD_SHOW_BYTES, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_buffers(s_Disp, LCD_GetShowBuffer(), NULL, LCD_UI_BUF_BYTES, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(s_Disp, UI_FlushCb);
-    LCD_SetFlushDoneCallback(UI_FlushDone);
 
     /* 外拓全量字库：成功则主题用外拓 16px（内部库作 fallback），失败/未烧录用内部保底库 */
     ResFont_Load();

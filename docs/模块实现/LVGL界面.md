@@ -5,7 +5,8 @@
 ## 1. 移植层（[ui_task.c](file:///d:/.wm/MCU/STM32H7xx/FK743M3-VGT6/APP/ui/ui_task.c)）
 
 - **配置**：`lv_conf.h` 放在 lvgl 目录内（靠 `__has_include` 命中），EIDE 包含路径需含该目录；`LV_USE_FONT_COMPRESSED=1`（内部 RLE 字库必需）；断言 `LV_USE_ASSERT_NULL/MALLOC=1`、`LV_USE_LOG=0`——触发后静默 `while(1)`，界面卡死先怀疑断言。
-- **显示**：`lv_display_create(280,240)` + FULL 渲染模式，绘制缓冲直接复用 `LCD_GetShowBuffer()`（零新增 RAM）；`flush_cb`：`LCD_WaitFlushIdle` → `LCD_FlushBuffer(UI)` → 等 DMA 发完才返回（单缓冲，LVGL 马上覆盖）。整帧完成回调里调 `lv_display_flush_ready()`。
+- **显示**：`lv_display_create(LCD_GetLogicalWidth(), LCD_GetLogicalHeight())`（当前写入布局为横屏 280×240）+ **PARTIAL** 渲染模式，绘制缓冲用 `LCD_GetShowBuffer()` 前半区（67200 B / 33600 像素）；`flush_cb`：`LCD_WaitFlushIdle` → `LCD_FlushRect(UI)` → **拷完即 `lv_display_flush_ready()`**（数据已按当前布局映射拷入缓冲后半区，LVGL 可并行渲染下一条带；下次进回调先等上次 DMA 发完）。LVGL 按 `get_max_row()` 自动把整屏脏区切成 2 条 280×120 条带。
+- **横竖屏**：由 BSP 的写入布局决定（`LCD_SetLayout()`），切布局后须同步 `lv_display_set_resolution()`；摄像头页在竖屏布局下不成立（320×240 源帧高度不足）。
 - **输入**：`LV_INDEV_TYPE_KEYPAD` + 焦点组；读回调每次"按下"后补一次"松开"（LVGL 只在跳变派发）。键值来自串口命令，经 8 项环形缓冲（临界区）传递。
 - **与摄像头互斥**：显示所有权不在 UI 时**完全不跑 `lv_timer_handler()`**，避免抢缓冲撕裂。
 - 任务：10 ms 周期、栈 6 KB、Normal。
@@ -14,7 +15,7 @@
 
 主菜单（摄像头/系统信息/关于/资源烧录）+ 各子页。要点：
 
-- 切页 `lv_screen_load_anim()`（220 ms），焦点组每次清空重加，防按键落到隐藏页。
+- 切页 `lv_screen_load()`（**无动画**：动画期间连续推屏会撕出斜纹），焦点组每次清空重加，防按键落到隐藏页。
 - 摄像头页交接状态机 `STARTING/RUNNING/STOPPING/ERROR`：进入时先 `lv_refr_now()` 把"正在启动…"推上屏，再暂停 LVGL、`LCD_Release(UI)`、`Camera_Start()`；RUNNING 只认 `back`；失败/停止后 UI 收回显示、恢复刷新、回主菜单强制重绘。
 - 资源烧录页：进入 `FlashRes_Start()`、每 200 ms 轮询进度，离开 `FlashRes_Stop()` + 恢复外拓字库，见 [外拓Flash与字库](外拓Flash与字库.md)。
 
