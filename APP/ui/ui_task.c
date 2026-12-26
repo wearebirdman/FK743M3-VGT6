@@ -14,6 +14,7 @@
 /* ========== 任务参数 ========== */
 #define UI_TASK_STACK        (256U * 24U)   /* 6 KB：LVGL 整帧软件渲染 + 推屏等待 */
 #define UI_TASK_PERIOD_MS    10U            /* 界面轮询周期 */
+#define UI_FLUSH_STAT_MS     5000U          /* 推屏失败计数上报周期 */
 
 /* 键值环形缓冲：串口任务写、UI 任务读 */
 #define UI_KEY_BUF_SIZE      8U
@@ -25,6 +26,15 @@ static lv_group_t   *s_Group;               /* 按键焦点组 */
 static uint32_t        s_KeyBuf[UI_KEY_BUF_SIZE];
 static volatile uint8_t s_KeyHead;          /* 写索引（串口任务） */
 static volatile uint8_t s_KeyTail;          /* 读索引（UI 任务） */
+
+/* LVGL 输入设备的"补松开"状态：LVGL 只在松开→按下跳变时派发按键，
+ * 所以每次按下后必须补一次松开态；跨页面残留会让新页面收到一个无对应按下的松开事件 */
+static bool     s_ReleasePending;
+static uint32_t s_LastKey;
+
+/* 推屏失败计数上报：只在计数变化时打印，避免空闲时刷屏 */
+static uint32_t s_FlushStatTick;
+static uint32_t s_FlushFailSeen;
 
 /* ========== LVGL 时基与推屏 ========== */
 
@@ -86,12 +96,24 @@ bool UI_PopKey(uint32_t *key)
     return has;
 }
 
+/* 清空键值缓冲与"补松开"状态。页面切换时必须调用：
+ * 摄像头页的 STARTING / STOPPING 状态不消费按键（只认 back），期间串口投递的
+ * up/down/ok 会一直留在队列里，回到主菜单后被 LVGL 逐个读出 → 焦点乱跳甚至误进页面。 */
+void UI_FlushKeys(void)
+{
+    taskENTER_CRITICAL();
+    s_KeyHead = 0U;
+    s_KeyTail = 0U;
+    taskEXIT_CRITICAL();
+
+    s_ReleasePending = false;
+    s_LastKey        = 0U;
+}
+
 /* LVGL 键盘输入设备读回调：LVGL 只在“松开→按下”跳变时派发按键，
  * 所以每次按下后必须补一次松开态；continue_reading 让两次读在同一周期内完成 */
 static void UI_KeyReadCb(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    static bool     s_ReleasePending;
-    static uint32_t s_LastKey;
     uint32_t key;
 
     (void)indev;
@@ -179,6 +201,8 @@ void UI_Proc(void *argument)
     UI_PagesInit(s_Disp, s_Indev, s_Group);
     Uart_Printf("[UI] ready (LVGL v%d.%d.%d)\r\n", LVGL_VERSION_MAJOR, LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
 
+    s_FlushStatTick = lv_tick_get();
+
     for (;;)
     {
         UI_PagesProcess();      /* 页面状态机：摄像头启停交接、动态信息刷新 */
@@ -188,6 +212,21 @@ void UI_Proc(void *argument)
         if (LCD_GetOwner() == LCD_OWNER_UI)
         {
             (void)lv_timer_handler();
+        }
+
+        /* 定期上报推屏失败计数：UI_FlushCb 无论成败都放行 flush_ready（宁可丢块也不卡死 LVGL），
+         * 失败原本是完全静默的。计数非 0 说明有脏区没上屏，典型原因是运行期切了 LCD_SetLayout()
+         * 却没同步 lv_display_set_resolution()，LVGL 仍按旧分辨率给矩形。 */
+        if (lv_tick_elaps(s_FlushStatTick) >= UI_FLUSH_STAT_MS)
+        {
+            uint32_t fail = LCD_GetFlushFailCount();
+
+            s_FlushStatTick = lv_tick_get();
+            if (fail != s_FlushFailSeen)
+            {
+                s_FlushFailSeen = fail;
+                Uart_Printf("[UI] lcd flush fail count=%u\r\n", (unsigned)fail);
+            }
         }
 
         osDelay(UI_TASK_PERIOD_MS);

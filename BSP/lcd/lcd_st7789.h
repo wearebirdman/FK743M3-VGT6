@@ -155,4 +155,12 @@ bool LCD_FlushRect(LcdOwner_t owner, uint16_t x1, uint16_t y1, uint16_t x2, uint
 bool LCD_IsFlushBusy(void);      /* 上一帧是否仍在发送 */
 void LCD_WaitFlushIdle(void);    /* 阻塞等待在途整帧 DMA 发送完成 */
 
+uint32_t LCD_GetFlushFailCount(void);
+/* 推屏失败累计次数（只增不减，供上层定期打印诊断）。统计口径：
+ *   - LCD_FlushRect() 返回 false 的每一次（非持有者 / 空源 / 上一条带未发完 /
+ *     脏区超出当前逻辑分辨率 / 超出后半区容量 / DMA 启动失败）——即"静默丢块"；
+ *   - 分段续发失败、LCD_WaitFlushIdle() 等完成超时而中止（发送被截断）。
+ * 不含 LCD_FlushBuffer() 的返回值：摄像头"上一帧未发完主动丢帧"是设计内行为，
+ * 30fps 下会持续累加，计进去只会淹没真正的问题。 */
+
 #endif /* __LCD_ST7789_H */

@@ -30,6 +30,7 @@
 - **推屏前** `SCB_CleanDCache_by_Addr()`（长度向上取整到 32 字节），否则 DMA 发的是 cache 里的旧数据。
 - **裁切** `LCD_CropToBuffer(src, src_width, src_height)`：按当前布局的逻辑尺寸居中裁切并写入原生 240×280 缓冲，返回 `bool`。源帧任一轴不足时返回 false（320×240 源在竖屏布局下高度不足，无法填满）。
 - **局部推屏** `LCD_FlushRect()`：UI（LVGL PARTIAL）把逻辑矩形按当前布局映射拷入缓冲**后半区**，按对应原生窗口 DMA 发送；像素数 ≤ `LCD_UI_BUF_PIXELS`(33600)，超限返回 false。
+- **失败计数** `LCD_GetFlushFailCount()`：`LCD_FlushRect()` 的每一次 false（非持有者 / 空源 / 上一条带未发完 / 脏区超逻辑分辨率 / 超容量 / DMA 启动失败）、分段续发失败、`LCD_WaitFlushIdle()` 超时中止都会累加。UI 的 `flush_cb` 无论成败都放行 `flush_ready`（宁可丢块也不卡死 LVGL），没有这个计数丢块就是完全静默的；UI 任务每 5 s 在计数变化时打印 `[UI] lcd flush fail count=N`。**不计** `LCD_FlushBuffer()` 的返回值——摄像头"上一帧未发完主动丢帧"是设计内行为。
 - **所有权仲裁**：`LcdOwner_t{NONE, UI, CAMERA}`，只有持有者能发起发送；Acquire/Release 前都 `LCD_WaitFlushIdle()`；`LCD_SetScan()`/`LCD_SetLayout()` 内部也会先等在途 DMA。
 - **超时兜底**：`LCD_WaitFlushIdle()` 带 60 ms 超时，DMA 完成中断丢失时强制 `HAL_SPI_Abort()` 收尾，防调用方永久卡死。
 - **完成回调**：`LCD_SetFlushDoneCallback()` 在 TxCplt 收尾后触发（当前 UI 走"拷完即放行"，未注册此回调）。
@@ -39,7 +40,7 @@
 - 摄像头路径：Camera 任务持权 → `LCD_CropToBuffer()` 裁切+叠加 → `LCD_FlushBuffer(CAMERA)`（整帧发原生窗口），见 [摄像头](摄像头.md)。竖屏布局下裁切返回 false，推屏分支直接跳过。
 - UI 路径：LVGL `flush_cb` 持权局部推屏（PARTIAL 模式，前半区绘制/后半区发送），显示分辨率取 `LCD_GetLogicalWidth()/Height()`，见 [LVGL界面](LVGL界面.md)。
 - 交接：进摄像头页 UI 释放所有权，退出时 UI 收回并强制整帧重绘（缓冲里残留摄像头画面）。
-- 运行期切换横竖屏：`LCD_SetLayout()` 之后须同步 `lv_display_set_resolution()`，并注意视觉叠加层按横屏定义（`LCD_CROP_OFFSET` / `LCD_SHOW_*`）。
+- 运行期切换横竖屏：`LCD_SetLayout()` 之后须同步 `lv_display_set_resolution()`（否则 LVGL 脏区超出逻辑宽高，`LCD_FlushRect()` 静默丢块——现在会体现在 `LCD_GetFlushFailCount()` 上），并注意视觉叠加层按横屏定义（`LCD_CROP_OFFSET` / `LCD_SHOW_*`；`Vision_DrawOverlay()` 开头已显式拦截非横屏布局）。
 
 ## 4. 踩坑记录
 

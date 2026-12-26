@@ -54,6 +54,10 @@ static uint32_t s_SendOffset = 0U;         /* 已发送像素数 */
 static volatile LcdOwner_t s_Owner = LCD_OWNER_NONE;   /* 当前显示所有者（UI / 摄像头互斥） */
 static LcdFlushDoneFn s_FlushDoneCb = NULL;            /* 整帧发送完成回调（SPI DMA 中断上下文） */
 
+/* 推屏失败计数：局部推屏被拒（脏区超逻辑分辨率/超容量/非持有者）、DMA 启动或续发失败、
+ * 等待完成超时中止都会累加。上层原本只能"静默丢块"，靠这个计数才能发现。 */
+static volatile uint32_t s_FlushFailCount = 0U;
+
 /* ========== 寄存器级 SPI 填充（移植自反客，仅用于清屏/整块填充） ==========
  * 摄像头整帧走下方 DMA 路径；此处以纯轮询 TXP 写入 TXDR，供 LCD_Clear 使用。
  * 填充前把 DataSize 切到 16BIT（HAL_SPI_Init 重配），发完切回 8BIT，
@@ -580,6 +584,13 @@ void LCD_FillRectBuffer(uint16_t x, uint16_t y, uint16_t width, uint16_t height,
     }
 }
 
+/* 记一次推屏失败并返回 false：调用点写成 `return Lcd_Fail();`，保证"丢块"必留痕 */
+static bool Lcd_Fail(void)
+{
+    s_FlushFailCount++;
+    return false;
+}
+
 /* ========== 显示所有权（UI 与摄像头互斥） ========== */
 
 /* 申请所有权：已被他人占用返回 false；成功前先等在途整帧 DMA 发完 */
@@ -695,22 +706,24 @@ bool LCD_FlushRect(LcdOwner_t owner, uint16_t x1, uint16_t y1, uint16_t x2, uint
 
     if ((s_Owner != owner) || (src == NULL))
     {
-        return false;
+        return Lcd_Fail();   /* 非持有者 / 空源：这块脏区不会上屏 */
     }
     if (s_FlushBusy)
     {
-        return false;   /* 上一条带未发完，调用方（UI_FlushCb）已先 WaitFlushIdle，这里只做兜底 */
+        return Lcd_Fail();   /* 上一条带未发完，调用方（UI_FlushCb）已先 WaitFlushIdle，这里只做兜底 */
     }
     if ((x1 > x2) || (y1 > y2) || (x2 >= log_w) || (y2 >= log_h))
     {
-        return false;
+        /* 脏区超出当前逻辑分辨率：典型是运行期切了 LCD_SetLayout() 却没同步
+         * lv_display_set_resolution()，LVGL 仍按旧分辨率给矩形 */
+        return Lcd_Fail();
     }
 
     w = (uint32_t)x2 - x1 + 1U;
     h = (uint32_t)y2 - y1 + 1U;
     if ((w * h) > LCD_UI_BUF_PIXELS)
     {
-        return false;   /* 超出后半区容量：LVGL 应保证单次脏区不超过绘制缓冲 */
+        return Lcd_Fail();   /* 超出后半区容量：LVGL 应保证单次脏区不超过绘制缓冲 */
     }
 
     /* 逻辑矩形的两个对角映射到原生坐标，取最小/最大得原生窗口 */
@@ -736,12 +749,22 @@ bool LCD_FlushRect(LcdOwner_t owner, uint16_t x1, uint16_t y1, uint16_t x2, uint
         }
     }
 
-    return Lcd_StartSend((uint16_t)nx1, (uint16_t)ny1, (uint16_t)nx2, (uint16_t)ny2, dst, w * h);
+    if (!Lcd_StartSend((uint16_t)nx1, (uint16_t)ny1, (uint16_t)nx2, (uint16_t)ny2, dst, w * h))
+    {
+        return Lcd_Fail();   /* 窗口已设但 DMA 启动失败（内部已收尾），本块不上屏 */
+    }
+
+    return true;
 }
 
 bool LCD_IsFlushBusy(void)
 {
     return s_FlushBusy;
+}
+
+uint32_t LCD_GetFlushFailCount(void)
+{
+    return s_FlushFailCount;
 }
 
 /* 阻塞等待在途整帧 DMA 发完（整帧 60 Mbit/s 下最长约 17.9 ms） */
@@ -757,6 +780,7 @@ void LCD_WaitFlushIdle(void)
         {
             (void)HAL_SPI_Abort(&hspi4);
             Lcd_FinishFlush();   /* 拉高片选、恢复 8 位、清忙标志、触发完成回调 */
+            s_FlushFailCount++;  /* 丢完成中断 = 本次发送被截断，记一次失败 */
             break;
         }
     }
@@ -772,7 +796,10 @@ void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi)
 
     if (s_SendOffset < s_SendTotal)
     {
-        (void)Lcd_SendChunk();     /* 续发下一段；启动失败已在内部收尾 */
+        if (!Lcd_SendChunk())     /* 续发下一段；启动失败已在内部收尾，本帧只发出一部分 */
+        {
+            s_FlushFailCount++;
+        }
     }
     else
     {

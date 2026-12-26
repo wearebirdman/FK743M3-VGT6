@@ -33,6 +33,11 @@ CamErr_t        Cam_CaptureStart(CamFrameFn cb);   /* 启动双缓冲 DBM 连续
 CamErr_t        Cam_CaptureStop(void);             /* 停止采集并中止 DMA（帧缓冲内容保留，不再触发回调） */
 uint32_t        Cam_GetFrameCount(void);           /* 已捕获完整帧计数 */
 CamErr_t        Cam_GetLastError(void);            /* 最近一次错误码 */
-const uint8_t * Cam_GetFrame(void);                /* 失效 cache 后返回最近完成块首地址（320x240 RGB565） */
+
+/* 成对取帧：临界区内同时读「最近完成块」与「帧计数」，保证两者来自同一次帧完成事件，
+ * 返回前失效该块 D-Cache。帧缓冲只有 2 块且无所有权仲裁，块在下一帧完成时就会被 DCMI
+ * 回写，调用方必须用帧号做一致性校验——分两次读会被中途插入的帧中断拆开，配出
+ * 「旧块 + 新帧号」，让校验误判。 */
+void            Cam_GetFrameEx(const uint8_t **frame, uint32_t *frame_no);
 
 #endif /* __CAM_DCMI_H */

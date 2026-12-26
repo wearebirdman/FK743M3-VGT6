@@ -57,13 +57,22 @@ CamErr_t Cam_GetLastError(void)
     return s_LastError;
 }
 
-/* 取帧：返回最近完成块的基址；D-Cache 已开启，读前只失效该块 */
-const uint8_t *Cam_GetFrame(void)
+/* 成对取帧：临界区内同时读「最近完成块索引」与「帧计数」，保证两者来自同一次帧完成事件。
+ * 分两次读会被中途插入的帧中断拆开，配出「旧块 + 新帧号」——下游的一致性校验
+ * （Net_SendFrame 的 abort 判断、camera_task 推屏前的复核）都会因此误判。 */
+void Cam_GetFrameEx(const uint8_t **frame, uint32_t *frame_no)
 {
-    const uint32_t *buf = s_FrameBuf[s_ReadyIndex];
+    const uint32_t *buf;
+    uint32_t        primask = __get_PRIMASK();
 
-    SCB_InvalidateDCache_by_Addr((uint32_t *)buf, (int32_t)CAM_FRAME_BYTES);
-    return (const uint8_t *)buf;
+    __disable_irq();
+    *frame_no = s_FrameCount;
+    buf       = s_FrameBuf[s_ReadyIndex];
+    __set_PRIMASK(primask);
+
+    /* D-Cache 已开启：读前只失效本块，避免把 DMA 刚写的内存当成 cache 里的旧数据 */
+    SCB_InvalidateDCache_by_Addr((uint32_t *)(uintptr_t)buf, (int32_t)CAM_FRAME_BYTES);
+    *frame = (const uint8_t *)buf;
 }
 
 /* ========== HAL 弱符号重写（DCMI 中断回调） ========== */

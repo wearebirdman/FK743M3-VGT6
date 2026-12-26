@@ -17,6 +17,7 @@ typedef enum {
     CAM_FAIL_SENSOR,        /* 传感器探测或初始化失败 */
     CAM_FAIL_DISPLAY,       /* 显示所有权被占用（UI 尚未释放） */
     CAM_FAIL_CAPTURE,       /* DCMI 采集启动失败 */
+    CAM_FAIL_TIMEOUT,       /* 启动超时：由 UI 侧计时判定，摄像头任务不会上报此值 */
 } CamFail_t;
 
 /* 函数接口 */

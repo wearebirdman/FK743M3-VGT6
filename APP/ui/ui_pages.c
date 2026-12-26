@@ -15,6 +15,9 @@
 #define UI_INFO_PERIOD_MS    500U
 /* 资源烧录页状态刷新周期 [ms] */
 #define UI_FLASH_PERIOD_MS   200U
+/* 摄像头启动超时 [ms]：Cam_DoStart 里有 I2C 重试、初始化表、AF 固件下载，
+ * 正常几百 ms 内完成；超时说明卡在里面，UI 必须能自己脱身 */
+#define UI_CAM_START_TIMEOUT_MS  3000U
 /* 主菜单项数 */
 #define UI_MENU_ITEMS        4U
 
@@ -23,6 +26,7 @@ typedef enum {
     CAMUI_STARTING = 0,   /* 已请求启动，等待摄像头任务接管显示 */
     CAMUI_RUNNING,        /* 摄像头整帧直推，LVGL 停止刷新 */
     CAMUI_STOPPING,       /* 已请求停止，等待摄像头任务释放显示 */
+    CAMUI_ABORT,          /* 启动超时：已请求停止，等摄像头任务真正退出后再收回显示 */
     CAMUI_ERROR,          /* 启动失败，UI 收回显示并显示原因 */
 } CamUiState_t;
 
@@ -40,6 +44,7 @@ static lv_obj_t *s_FlashLabel;               /* 资源烧录页：进度 / 结�
 
 static UiPage_t     s_Page;                  /* 当前页面 */
 static CamUiState_t s_CamState;              /* 摄像头页状态 */
+static uint32_t     s_CamTick;               /* 请求启动摄像头的时间戳（启动超时判定） */
 static uint32_t     s_InfoTick;              /* 上次刷新系统信息的时间戳 */
 static uint32_t     s_FlashTick;             /* 上次刷新烧录状态的时间戳 */
 static uint8_t      s_FlashActive;           /* 烧录页已 Start 标志 */
@@ -242,6 +247,10 @@ static void UI_BackBtnCb(lv_event_t *e)
 /* 切换页面：重置焦点组、恢复 LVGL 刷新与输入；摄像头页走显示所有权交接 */
 static void UI_ShowPage(UiPage_t page)
 {
+    /* 丢弃上一个页面残留的按键：摄像头页 STARTING/STOPPING 期间不消费按键，
+     * 不清空的话这些键会在新页面被 LVGL 逐个读出，导致焦点乱跳或误进页面 */
+    UI_FlushKeys();
+
     /* 焦点组只保留新页面的控件，避免按键落到隐藏页面上 */
     lv_group_remove_all_objs(s_Group);
     if (page == UI_PAGE_MENU)
@@ -314,6 +323,7 @@ static void UI_CamEnter(void)
     Camera_Start();
 
     s_CamState = CAMUI_STARTING;
+    s_CamTick  = lv_tick_get();
     Uart_Printf("[UI] camera starting\r\n");
 }
 
@@ -327,6 +337,7 @@ static void UI_CamShowError(CamFail_t reason)
     case CAM_FAIL_SENSOR:  text = "摄像头启动失败\n传感器无响应"; break;
     case CAM_FAIL_DISPLAY: text = "摄像头启动失败\n显示被占用";   break;
     case CAM_FAIL_CAPTURE: text = "摄像头启动失败\n采集启动失败"; break;
+    case CAM_FAIL_TIMEOUT: text = "摄像头启动超时\n已中止";       break;
     default:               text = "摄像头启动失败";             break;
     }
 
@@ -356,6 +367,27 @@ static void UI_CamProcess(void)
             /* 摄像头任务已掉电并释放显示：UI 收回所有权，显示失败原因 */
             (void)LCD_Acquire(LCD_OWNER_UI);
             UI_CamShowError(Camera_GetError());
+            lv_timer_resume(lv_display_get_refr_timer(s_Disp));
+            s_CamState = CAMUI_ERROR;
+        }
+        else if (lv_tick_elaps(s_CamTick) >= UI_CAM_START_TIMEOUT_MS)
+        {
+            /* 启动超时：采集任务卡在 Cam_DoStart() 内部（I2C 无响应 / AF 固件下载卡住），
+             * 阻塞期间看不到停止请求，串口 back 也救不了。这里主动发停止请求，
+             * 但不能立刻收回显示——摄像头任务可能刚好在这时接管了所有权，
+             * 必须等它真正退出后再 Acquire，否则 UI 会一直推不上屏。 */
+            Uart_Printf("[UI] camera start timeout, aborting\r\n");
+            Camera_Stop();
+            s_CamState = CAMUI_ABORT;
+        }
+        break;
+
+    case CAMUI_ABORT:
+        /* 等摄像头任务退出（IDLE=正常停止，ERROR=启动失败已自行释放），再收回显示并报错 */
+        if ((state == CAM_STATE_IDLE) || (state == CAM_STATE_ERROR))
+        {
+            (void)LCD_Acquire(LCD_OWNER_UI);
+            UI_CamShowError(CAM_FAIL_TIMEOUT);
             lv_timer_resume(lv_display_get_refr_timer(s_Disp));
             s_CamState = CAMUI_ERROR;
         }

@@ -20,3 +20,4 @@ tools/hand_landmarker.task
 
 # 工具/助手产生的本地工作记录（与工程无关，不入库）
 .workbuddy-ai/
+.workbuddy/

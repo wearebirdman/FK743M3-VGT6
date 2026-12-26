@@ -42,7 +42,7 @@ static void Vis_Report(const VisResult_t *result, uint32_t frames)
 /* 源坐标（320 域）转显示缓冲坐标（280 域）后填充，纯内存不碰 SPI。
  * 这里的裁切偏移 LCD_CROP_OFFSET 与 280 域宽高都是**横屏写入布局**下的量
  * （320 源宽居中裁到 280）；竖屏布局下摄像头源高度不足、整帧直推本就不成立，
- * 叠加层也随之不画——见 camera_task.c 的推屏分支。 */
+ * 叠加层也随之不画——见 camera_task.c 的推屏分支与 Vision_DrawOverlay 开头的布局拦截。 */
 static void Vis_FillRect(uint16_t x, uint16_t y, uint16_t width, uint16_t height, uint16_t color)
 {
     int32_t bx = (int32_t)x - (int32_t)LCD_CROP_OFFSET;
@@ -146,6 +146,14 @@ void Vision_Proc(void *argument)
 /* 采集任务裁切后调用：在显示缓冲上画外接框 + 质心十字，结果落后一帧，不影响观感 */
 void Vision_DrawOverlay(void)
 {
+    /* Vis_FillRect 的裁切偏移与 280 域宽高都是**横屏写入布局**下的量，竖屏布局下叠加会错位。
+     * 目前只靠 camera_task.c 里「LCD_CropToBuffer 返回 false 就不调本函数」这个调用顺序保证，
+     * 这里显式拦一道，把隐式契约变成自证的，免得以后改动调用顺序时静默画歪。 */
+    if (LCD_GetLayout() != LCD_LAYOUT_LANDSCAPE)
+    {
+        return;
+    }
+
 #if VISION_DEBUG_MASK
     Vis_DrawMask();
 #else
